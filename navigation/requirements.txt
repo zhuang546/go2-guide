@@ -1,0 +1,4 @@
+# ROS 2 Humble（apt）とは別にpipで導入するPythonライブラリ。
+# NumPy 1.x前提でビルドされたROS 2 Humbleの拡張モジュールとの非互換を避けるため、2.x系を避ける。
+numpy<2
+ultralytics

@@ -1,0 +1,227 @@
+# navigation：物体通知・進行方向表示・地図変換（go2_perception）
+
+障害物担当が作成する`go2_perception`パッケージの説明です。
+経路計画・経路追従・コストマップによる障害物回避は**Nav2**が行います。
+このパッケージは、Nav2が行わない次の3点を担当します。
+
+| 機能 | 実行ファイル | 概要 |
+|---|---|---|
+| 物体通知 | `object_detector` | カメラ画像をYOLOで認識し、LiDAR点群で距離を求め、前方に現れた物体（例：椅子）をJSONで他ノードへ通知 |
+| 進行方向表示 | `turn_guide` | Nav2の経路とロボットの姿勢から「直進・左折・右折・まもなく到着」を判定し、Topic配信とコンソール表示 |
+| 地図変換 | `build_map` | LiDARでスキャンした教室の点群（PCD）を、Nav2 map_serverが読める2D地図（PGM＋YAML）に変換 |
+
+音声への変換（TTS）は行いません。通知文の作成と読み上げはinteraction担当のノードが行います。
+
+ビルドから実行までのコマンドを順番にまとめたものは[MANUAL.md](MANUAL.md)、テストの詳細は[TESTING.md](TESTING.md)を参照してください。
+
+## 全体の流れ
+
+```text
+                ┌─────────────── Nav2（経路担当が設定・起動）──────────────┐
+地図(PGM+YAML) ─▶ map_server / AMCL ─▶ planner ─▶ /plan ─▶ controller ─▶ /cmd_vel ─▶ Go2
+/utlidar/cloud ─▶ costmapのobstacle layer（動的な障害物の追加・削除）
+                └──────────────────────────────────────────────────────────┘
+                                          │/plan
+/utlidar/cloud ─┐                         ▼
+カメラ画像 ─────┼─▶ object_detector ─▶ /navigation/obstacle_event ─▶ interaction（TTS）
+CameraInfo ─────┘    turn_guide ─────▶ /navigation/turn_direction ─▶ コンソール/他ノード
+
+点群地図(PCD) ─▶ build_map（オフライン）─▶ 地図(PGM+YAML)
+```
+
+### 地図の動的な更新について
+
+椅子などが現れたり消えたりしたときの地図の更新は、**Nav2のcostmapが行います**。
+obstacle layerがLiDAR点群を受け取り、障害物のある格子を占有にし（marking）、
+レーザーが通過した格子を空きに戻します（clearing）。
+元の地図ファイルは変更しません。この更新に必要なのはNav2側の設定だけなので、
+このパッケージには同じ処理を持たせていません。
+設定例は[../docs/navigation_interfaces.md](../docs/navigation_interfaces.md)にあります。
+
+## ファイル構成
+
+```text
+navigation/
+├── README.md
+├── TESTING.md                       # テスト・シミュレーションの方法
+├── requirements.txt                 # pipで入れる依存（ultralytics、numpy<2）
+├── ros2_ws/src/go2_obstacle_detection_sim/   # テスト・デモ専用（実機では使用しない）
+└── ros2_ws/src/go2_perception/
+    ├── package.xml / setup.py / setup.cfg / resource/
+    ├── config/perception.yaml       # パラメーター（実測前の例示値）
+    ├── launch/perception.launch.py  # object_detectorとturn_guideを起動
+    ├── go2_perception/
+    │   ├── geometry.py              # 座標変換、点群の切り出し、画素→方位、枠→距離（ROS非依存）
+    │   ├── detection.py             # 画像変換、通知JSON、再通知の抑制（ROS非依存）
+    │   ├── guidance.py              # 直進・左折・右折の判定（ROS非依存）
+    │   ├── map_builder.py           # PCD→PGM+YAML変換（ROS非依存、build_mapの本体）
+    │   ├── object_detector_node.py  # ROSノード：物体通知
+    │   └── turn_guide_node.py       # ROSノード：進行方向表示
+    └── test/                        # 上のROS非依存モジュールの単体テスト
+```
+
+## 処理の詳細
+
+### object_detector（物体通知）
+
+1. `cloud`（PointCloud2）を受け取るたびに、TFで`base_link`座標へ変換します。
+   床・高すぎる点・遠方・自分の体の範囲（`self_box`）を除いて保存します。
+2. `image`を最大`max_rate`回/秒に間引いてYOLOで推論し、`labels`に含まれる物体だけを残します。
+3. 検出枠の左端・右端の画素を`CameraInfo.k`とカメラのTFで水平方位に直し、
+   その方位の範囲にある点群の中で最も近い点の距離を、物体までの距離とします。
+4. 距離が`announce_distance`以下、方位が正面から`front_angle_deg`以内、かつ
+   同じラベルを`cooldown`秒以内に通知していなければ、`obstacle_event`に1件配信します。
+
+距離を求められない場合（点群がない、古い、枠の方向に点がない）は通知しません。
+カメラだけでは物体までの距離が分からず、「近くに現れた」と判断できないためです。
+
+### turn_guide（進行方向表示）
+
+1. Nav2のplanner_serverが配信する`/plan`（nav_msgs/Path）を受け取ります。
+2. TFで経路と同じframe（通常`map`）でのロボットの位置と向きを求めます。
+3. 経路上でロボットに最も近い点から`lookahead`m先の点を目標とし、
+   ロボットの正面から`turn_angle_deg`より左なら`LEFT`、右なら`RIGHT`、それ以外は`STRAIGHT`とします。
+4. 残りの経路が`arrive_distance`以下なら`ARRIVING`、経路がなければ`NO_PATH`とします。
+5. 状態が変わったときだけ配信し、`現在：右折`のようにコンソールへ表示します。
+
+Nav2の経路はおよそ1 Hzで再計画されるため、障害物を迂回する経路に変わると表示も変わります。
+
+### build_map（地図変換）
+
+点群のzが「床からの高さ」になるように`--floor-z`で床の高さを指定します。
+変換規則は次のとおりです。
+
+- 床付近（±`--floor-tolerance`）の点がある格子 → 自由（白）
+- 床から`--min-height`〜`--max-height`の点が`--min-points`個以上ある格子 → 占有（黒）
+- どちらでもない格子 → 不明（灰）
+
+## 前提（入力の条件）
+
+- **TF**：`base_link`→LiDARのframe（例：`utlidar_lidar`）と、`base_link`→カメラのoptical frameが必要です。
+  センサーは胴体に固定されている前提で、取付位置を実測してstatic TFとして配信します。
+  経路表示には`map`→`base_link`（localization）も必要です。
+- **カメラ**：`sensor_msgs/Image`（`rgb8`または`bgr8`）と、校正済みの`CameraInfo`（`k`の`fx`、`fy`が正）が必要です。
+  `header.frame_id`はx右・y下・z前のoptical frameにします。
+  Unitree公式`unitree_ros2`のREADMEにはカメラ画像のTopicの記載がありません。そのため、Go2のカメラ画像をROSへ流すアダプターが別途必要です。
+- **点群**：`unitree_ros2`のREADMEではLiDAR点群は`/utlidar/cloud`、frameは`utlidar_lidar`です。
+  実機で`ros2 topic list -t`を実行して確認してください。
+- **地図の点群**：z軸が鉛直上向き、単位m、`DATA ascii`または`DATA binary`のPCD。
+
+## セットアップ（Ubuntu 22.04 / ROS 2 Humble）
+
+以下の`~/hackaton_proj/go2-guide`はリポジトリのクローン先の例です。各自のクローン先に読み替えてください。
+
+チームの方針どおり、pipで入れるライブラリはuvの仮想環境（`navigation/.venv`）に入れます。
+uvが未導入なら`curl -LsSf https://astral.sh/uv/install.sh | sh`で導入します。
+
+```bash
+source /opt/ros/humble/setup.bash
+cd ~/hackaton_proj/go2-guide/navigation
+
+# apt側の依存（ROSパッケージ）
+cd ros2_ws
+sudo rosdep init   # 初回のみ。既に初期化済みならエラーになるが問題ない
+rosdep update
+rosdep install --from-paths src --ignore-src --rosdistro humble -y
+cd ..
+
+# pip側の依存（ultralytics、numpy<2）はuvの仮想環境に入れる
+uv venv --python /usr/bin/python3 --system-site-packages .venv
+source .venv/bin/activate
+uv pip install -r requirements.txt
+
+# 仮想環境のPythonでcolconを実行してビルドする
+cd ros2_ws
+python -m colcon build --symlink-install --packages-select go2_perception
+source install/setup.bash
+```
+
+ROSと仮想環境を組み合わせるため、次の3点を守ります。
+
+| 指定 | 理由 |
+|---|---|
+| `--python /usr/bin/python3` | apt版ROS 2 Humbleは、Ubuntu 22.04のシステムPython 3.10向けにビルドされている。uvが別バージョンのPythonを選ぶと`rclpy`を読み込めない |
+| `--system-site-packages` | aptで入れたcolcon・pytest・PyYAMLなどを仮想環境からも使えるようにする |
+| `python -m colcon build` | ビルドした実行ファイルが仮想環境のPythonで起動されるようにする。`colcon build`（システムのPython）でビルドすると、`ros2 run`/`ros2 launch`の実行時に`ultralytics`が見つからない |
+
+`.venv`は`ros2_ws`の外にあるのでcolconの探索対象にならず、`.gitignore`でコミット対象からも外れています。
+新しい端末では`source /opt/ros/humble/setup.bash`、`source navigation/.venv/bin/activate`、`source navigation/ros2_ws/install/setup.bash`の順に実行します。
+
+テスト（仮想環境を有効にした状態で）：
+
+```bash
+python -m colcon test --packages-select go2_perception --event-handlers console_direct+
+colcon test-result --verbose
+```
+
+## 実行
+
+```bash
+# 物体通知と進行方向表示（Topic名は実機に合わせる）
+ros2 launch go2_perception perception.launch.py \
+  cloud_topic:=/utlidar/cloud \
+  image_topic:=/camera/image_raw \
+  camera_info_topic:=/camera/camera_info \
+  plan_topic:=/plan
+
+# 別の端末で出力を確認
+ros2 topic echo /navigation/obstacle_event
+ros2 topic echo /navigation/turn_direction
+```
+
+カメラの準備ができていないときは、進行方向表示だけを起動できます。
+
+```bash
+ros2 run go2_perception turn_guide --ros-args -r plan:=/plan
+```
+
+地図変換：
+
+```bash
+# 床の高さの見当をつける（zの1, 5, 50, 95, 99パーセンタイル）
+python3 -c "import sys, numpy as np; from go2_perception.map_builder import read_pcd; \
+print(np.percentile(read_pcd(sys.argv[1])[:, 2], [1, 5, 50, 95, 99]))" ~/maps/classroom.pcd
+
+ros2 run go2_perception build_map ~/maps/classroom.pcd ~/maps/classroom --floor-z 0.0
+# → ~/maps/classroom.pgm と ~/maps/classroom.yaml（Nav2のmap引数に渡す）
+```
+
+初回のYOLO起動時は、モデルの重み（`yolo11n.pt`）をインターネットから取得します。
+
+## パラメーター
+
+`config/perception.yaml`の値は**実測前の例示値**です。Go2の寸法とセンサーの取付位置に合わせて変更してください。
+
+| ノード | 名前 | 既定値 | 意味 |
+|---|---|---|---|
+| object_detector | `base_frame` | `base_link` | 距離・方位の基準座標系 |
+| | `model` | `yolo11n.pt` | Ultralyticsのモデル |
+| | `confidence` | 0.5 | YOLOの信頼度の下限 |
+| | `labels` | person, chair ほか | 通知するCOCOクラス名 |
+| | `max_rate` | 5.0 | 推論の最大回数/秒 |
+| | `cloud_timeout` | 0.5 | これより古い点群は使わない[s] |
+| | `min_z` / `max_z` | -0.20 / 0.60 | 障害物とみなす高さ（base_frame基準）[m] |
+| | `max_range` | 5.0 | 使う点の最大水平距離[m] |
+| | `self_box` | [-0.40, 0.40, -0.20, 0.20] | 自分の体とみなすx/yの範囲[m] |
+| | `announce_distance` | 2.0 | 通知する最大距離[m] |
+| | `front_angle_deg` | 35.0 | 通知する正面からの最大角度[度] |
+| | `cooldown` | 10.0 | 同じラベルを再通知するまで[s] |
+| turn_guide | `lookahead` | 1.5 | 経路上で何m先を見るか |
+| | `turn_angle_deg` | 30.0 | 左折・右折とするずれ[度] |
+| | `arrive_distance` | 0.5 | ARRIVINGとする残り距離[m] |
+| | `rate` | 5.0 | 判定の回数/秒 |
+
+## 制限事項
+
+- 物体の距離は「枠の左右の方位にある最も近い点」です。物体の手前に別の物があれば、そちらの距離になります。
+- LiDAR点群がまばらだと、細い椅子の脚などに点が当たらず通知されないことがあります。
+- 床は平らと仮定しています。段差・階段・下り段差は判定しません。
+- 同じラベルは`cooldown`の間、別の個体でも通知しません。地図に元からある椅子も、近づけば通知します。
+- 「迂回します」かどうか（Nav2が実際に迂回するか停止するか）は判定していません。
+- 進行方向は現在の向きと経路のずれで判定します。「10m先で右折」のような予告はしません。
+- 本プロジェクトは教育用の試作であり、視覚障害者の実際の単独歩行を支援する機器として使用してはいけません。
+
+## 検証状況
+
+- ROS非依存モジュールの単体テストを`test/`に用意しています。
+- ROS 2ノード・launch・Nav2との接続・Go2実機での動作は、まだUbuntu上で確認していません。
