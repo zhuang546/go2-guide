@@ -1,0 +1,26 @@
+# 実測前の例示値。Go2実機の寸法・センサー取付位置に合わせて変更する。
+# 長さはm、角度は度、時間は秒。高さ(z)はbase_frame基準。
+/**/object_detector:
+  ros__parameters:
+    base_frame: base_link
+    model: yolo11n.pt
+    confidence: 0.5
+    labels: ["person", "chair", "couch", "bench", "dining table",
+             "potted plant", "backpack", "suitcase", "bicycle"]
+    max_rate: 5.0            # YOLO推論の最大回数/秒
+    cloud_timeout: 0.5       # これより古い点群は距離計算に使わない
+    min_z: -0.20             # base_linkが床から約0.3mと仮定し、床から約0.1m未満を床として除く
+    max_z: 0.60
+    max_range: 5.0
+    self_box: [-0.40, 0.40, -0.20, 0.20]   # 自分の体とみなす範囲 x_min, x_max, y_min, y_max
+    announce_distance: 2.0   # これより近い物体だけを通知する
+    front_angle_deg: 35.0    # 正面から左右この角度以内の物体だけを通知する
+    cooldown: 10.0           # 同じラベルを再通知するまでの秒数
+
+/**/turn_guide:
+  ros__parameters:
+    base_frame: base_link
+    lookahead: 1.5           # 経路上で何m先を見て向きを決めるか
+    turn_angle_deg: 30.0     # これを超えるずれを左折・右折とする
+    arrive_distance: 0.5     # 残りの経路がこれ以下ならARRIVING
+    rate: 5.0
