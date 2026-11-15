@@ -23,10 +23,15 @@ def classify_turn(path_xy, x, y, yaw, lookahead, turn_angle, arrive_distance):
     nearest = int(np.argmin(np.hypot(path[:, 0] - x, path[:, 1] - y)))
     steps = np.hypot(*np.diff(path[nearest:], axis=0).T)
     travelled = np.cumsum(steps)
-    if len(travelled) == 0 or travelled[-1] <= arrive_distance:
+    remaining = np.hypot(path[nearest, 0] - x, path[nearest, 1] - y)
+    remaining += travelled[-1] if len(travelled) else 0.0
+    if remaining <= arrive_distance:
         return "ARRIVING"
-    ahead = min(int(np.searchsorted(travelled, lookahead)), len(steps) - 1)
-    target = path[nearest + 1 + ahead]
+    if len(steps) == 0:
+        target = path[-1]
+    else:
+        ahead = min(int(np.searchsorted(travelled, lookahead)), len(steps) - 1)
+        target = path[nearest + 1 + ahead]
     error = atan2(target[1] - y, target[0] - x) - yaw
     error = atan2(sin(error), cos(error))  # -π〜πに正規化する。
     if error > turn_angle:

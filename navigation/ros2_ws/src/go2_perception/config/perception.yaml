@@ -9,6 +9,8 @@
              "potted plant", "backpack", "suitcase", "bicycle"]
     max_rate: 5.0            # YOLO推論の最大回数/秒
     cloud_timeout: 0.5       # これより古い点群は距離計算に使わない
+    sync_slop: 0.1          # 画像と点群のheader時刻の許容差[s]
+    image_is_rectified: false  # rawはK/Dで補正。補正済み画像ではtrueにしてP/Rを使う
     min_z: -0.20             # base_linkが床から約0.3mと仮定し、床から約0.1m未満を床として除く
     max_z: 0.60
     max_range: 5.0
@@ -19,8 +21,18 @@
 
 /**/turn_guide:
   ros__parameters:
+    sport_state_topic: /sportmodestate
+    sport_request_topic: /api/sport/request
     base_frame: base_link
     lookahead: 1.5           # 経路上で何m先を見て向きを決めるか
     turn_angle_deg: 30.0     # これを超えるずれを左折・右折とする
     arrive_distance: 0.5     # 残りの経路がこれ以下ならARRIVING
     rate: 5.0
+    path_timeout: 3.0
+    navigation_timeout: 3.0
+    motion_timeout: 0.5
+    tf_timeout: 0.5
+    linear_threshold: 0.03  # 実測速度の停止しきい値[m/s]
+    angular_threshold: 0.1  # 回転のしきい値[rad/s]
+    detour_threshold: 0.3   # 旧経路からのずれ[m]。costmapの根拠も必要
+    recovery_nodes: ["Spin", "BackUp", "Wait"]

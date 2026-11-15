@@ -13,6 +13,9 @@
 音声への変換（TTS）は行いません。通知文の作成と読み上げはinteraction担当のノードが行います。
 
 ビルドから実行までのコマンドを順番にまとめたものは[MANUAL.md](MANUAL.md)、テストの詳細は[TESTING.md](TESTING.md)を参照してください。
+Go2 EDUのカメラ接続、実機データ収集、距離精度評価、走行状態の確認手順は
+[MANUAL.md](MANUAL.md)にまとめています。
+`bash navigation/scripts/collect_go2_session.sh`でTopic/設定/画像/点群/bagを自動収集できます。
 
 ## 全体の流れ
 
@@ -36,13 +39,14 @@ obstacle layerがLiDAR点群を受け取り、障害物のある格子を占有�
 レーザーが通過した格子を空きに戻します（clearing）。
 元の地図ファイルは変更しません。この更新に必要なのはNav2側の設定だけなので、
 このパッケージには同じ処理を持たせていません。
-設定例は[../docs/navigation_interfaces.md](../docs/navigation_interfaces.md)にあります。
+設定例は[docs/navigation_interfaces.md](docs/navigation_interfaces.md)にあります。
 
 ## ファイル構成
 
 ```text
 navigation/
 ├── README.md
+├── scripts/collect_go2_session.sh    # Topic/設定/原始データを一括収集
 ├── TESTING.md                       # テスト・シミュレーションの方法
 ├── requirements.txt                 # pipで入れる依存（ultralytics、numpy<2）
 ├── ros2_ws/src/go2_obstacle_detection_sim/   # テスト・デモ専用（実機では使用しない）
@@ -64,11 +68,12 @@ navigation/
 
 ### object_detector（物体通知）
 
-1. `cloud`（PointCloud2）を受け取るたびに、TFで`base_link`座標へ変換します。
-   床・高すぎる点・遠方・自分の体の範囲（`self_box`）を除いて保存します。
-2. `image`を最大`max_rate`回/秒に間引いてYOLOで推論し、`labels`に含まれる物体だけを残します。
-3. 検出枠の左端・右端の画素を`CameraInfo.k`とカメラのTFで水平方位に直し、
-   その方位の範囲にある点群の中で最も近い点の距離を、物体までの距離とします。
+1. `image`と`cloud`をheader時刻差`sync_slop`以内で組み合わせ、古い測定を除外します。
+   点群をTFで`base_link`へ変換し、床・高すぎる点・遠方・自分の体を除きます。
+2. raw画像はCameraInfoのK/Dで歪み補正します。補正済み画像は`image_is_rectified:=true`でP/Rを使います。
+   最大`max_rate`回/秒のYOLO推論で`labels`に含まれる物体だけを残します。
+3. カメラの回転・並進を使って点群を画像へ投影し、検出枠の上下左右の内側にある最近点の
+   水平距離と方位を求めます。連続結果は`obstacle_measurements`にも配信します。
 4. 距離が`announce_distance`以下、方位が正面から`front_angle_deg`以内、かつ
    同じラベルを`cooldown`秒以内に通知していなければ、`obstacle_event`に1件配信します。
 
@@ -77,12 +82,15 @@ navigation/
 
 ### turn_guide（進行方向表示）
 
-1. Nav2のplanner_serverが配信する`/plan`（nav_msgs/Path）を受け取ります。
+1. Nav2のNavigateToPose ActionがEXECUTINGの間、`/plan`（nav_msgs/Path）を受け取ります。
 2. TFで経路と同じframe（通常`map`）でのロボットの位置と向きを求めます。
 3. 経路上でロボットに最も近い点から`lookahead`m先の点を目標とし、
    ロボットの正面から`turn_angle_deg`より左なら`LEFT`、右なら`RIGHT`、それ以外は`STRAIGHT`とします。
-4. 残りの経路が`arrive_distance`以下なら`ARRIVING`、経路がなければ`NO_PATH`とします。
-5. 状態が変わったときだけ配信し、`現在：右折`のようにコンソールへ表示します。
+4. 経路までの距離と残り経路長の合計が`arrive_distance`以下なら`ARRIVING`とします。
+5. 方向の変化を配信します。終了・取消・新goalでは旧経路を消し、経路/Action/TFの不調も状態として通知します。
+6. 別の`navigation_state`へ5HzでAction状態・実測odomの運動・速度指令・BTの復旧動作をJSON配信します。
+   global costmapで旧経路が塞がれ、新経路が開き、横ずれが閾値を超える場合だけ短時間`DETOUR_INFERRED`を出します。
+   これは迂回の推定であり、Nav2が保証する実行状態ではありません。
 
 Nav2の経路はおよそ1 Hzで再計画されるため、障害物を迂回する経路に変わると表示も変わります。
 
@@ -102,7 +110,11 @@ Nav2の経路はおよそ1 Hzで再計画されるため、障害物を迂回す
   経路表示には`map`→`base_link`（localization）も必要です。
 - **カメラ**：`sensor_msgs/Image`（`rgb8`または`bgr8`）と、校正済みの`CameraInfo`（`k`の`fx`、`fy`が正）が必要です。
   `header.frame_id`はx右・y下・z前のoptical frameにします。
-  Unitree公式`unitree_ros2`のREADMEにはカメラ画像のTopicの記載がありません。そのため、Go2のカメラ画像をROSへ流すアダプターが別途必要です。
+  既存のROSカメラドライバー、または追加した`go2_camera`（公式SDK2の任意依存）を使えます。
+  未校正モードは画像収集専用です。実機の校正値・センサーTFは別途確認してください。
+- **実測運動**：`/odom`の`child_frame_id`は`base_frame`、twistはその座標系の速度とします。
+  新鮮なodomがなければ、授業教材の`/sportmodestate`のposition/yaw差分を通知専用に利用します。
+  どちらも得られなければ停止と推測せず`UNKNOWN`を出します。標準odom/TFを生成するものではありません。
 - **点群**：`unitree_ros2`のREADMEではLiDAR点群は`/utlidar/cloud`、frameは`utlidar_lidar`です。
   実機で`ros2 topic list -t`を実行して確認してください。
 - **地図の点群**：z軸が鉛直上向き、単位m、`DATA ascii`または`DATA binary`のPCD。
@@ -213,15 +225,15 @@ ros2 run go2_perception build_map ~/maps/classroom.pcd ~/maps/classroom --floor-
 
 ## 制限事項
 
-- 物体の距離は「枠の左右の方位にある最も近い点」です。物体の手前に別の物があれば、そちらの距離になります。
+- 物体の距離は「画像へ投影して枠内に入る最近点」です。前景の別物体や雑音との対応は誤る可能性があります。
 - LiDAR点群がまばらだと、細い椅子の脚などに点が当たらず通知されないことがあります。
 - 床は平らと仮定しています。段差・階段・下り段差は判定しません。
 - 同じラベルは`cooldown`の間、別の個体でも通知しません。地図に元からある椅子も、近づけば通知します。
-- 「迂回します」かどうか（Nav2が実際に迂回するか停止するか）は判定していません。
+- 迂回は経路変更とcostmapを根拠にした推定だけです。局所回避をすべて検出するものではありません。
 - 進行方向は現在の向きと経路のずれで判定します。「10m先で右折」のような予告はしません。
 - 本プロジェクトは教育用の試作であり、視覚障害者の実際の単独歩行を支援する機器として使用してはいけません。
 
 ## 検証状況
 
-- ROS非依存モジュールの単体テストを`test/`に用意しています。
-- ROS 2ノード・launch・Nav2との接続・Go2実機での動作は、まだUbuntu上で確認していません。
+- 純粋な計算のテストと、Humbleの実メッセージ/TFを使うノード回帰テストを`test/`に用意しています。
+- Go2実機・実際のカメラSDK通信・実センサー距離精度は未検証です。実機セッションの手順で確認してください。

@@ -51,7 +51,10 @@ def launch_setup(context):
             }.items(),
         ),
         Node(package="go2_perception", executable="turn_guide", namespace="navigation",
-             output="screen", remappings=[("plan", "/plan")]),
+             output="screen", remappings=[("plan", "/plan"), ("odom", "/odom"),
+                                           ("cmd_vel", "/cmd_vel"),
+                                           ("costmap", "/global_costmap/costmap"),
+                                           ("behavior_tree_log", "/behavior_tree_log")]),
         Node(package="rviz2", executable="rviz2", output="screen",
              arguments=["-d", join(share, "rviz", "sim.rviz")]),
     ]

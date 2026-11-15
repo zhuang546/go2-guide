@@ -1,5 +1,8 @@
 # テスト方法（障害物担当：go2_perception）
 
+実機のデータ収集は[MANUAL.md](MANUAL.md)の一括スクリプトを使います。
+この文書は開発時のテストとシミュレーターの説明です。
+
 障害物担当のコード（`go2_perception`）を確認する手順です。
 確認には、テスト・デモ専用のパッケージ`go2_obstacle_detection_sim`を使います。
 コマンドだけを順番に実行したい場合は[MANUAL.md](MANUAL.md)を参照してください。
@@ -52,6 +55,10 @@ colcon test-result --verbose
 | `go2_perception/test/test_detection.py` | 画像変換、通知JSON、同じ物体の再通知の抑制 |
 | `go2_perception/test/test_guidance.py` | 直進・左折・右折・まもなく到着の判定 |
 | `go2_perception/test/test_map_builder.py` | PCDの読み込み、地図の格子・PGM・YAMLの書き出し |
+| `go2_perception/test/test_navigation_state.py` | goal交代、通信断、実測速度分類、迂回推定の根拠 |
+| `go2_perception/test/test_ros_nodes.py` | Humble実メッセージ/TF：取消・古い経路・TF失敗・YOLOスタブと点群の接続・診断保存 |
+| `go2_perception/test/test_camera_bridge.py` / `test_distance_check.py` | 校正YAML検証、距離誤差統計、検出なしの区別 |
+| `go2_perception/test/test_sport_motion.py` / `test_collect_session.py` | 教材の位置差分、命令観測、自動収集・欠落の保存 |
 | `go2_obstacle_detection_sim/test/test_classroom_world.py` | 架空の教室の地図で、壁が占有・出発地と目的地が自由・ロボットが通れる道がある／仮想LiDARの距離と向き |
 
 最後に`Summary: N tests, 0 errors, 0 failures, 0 skipped`のように失敗0件と表示されれば成功です。
@@ -121,10 +128,10 @@ ros2 topic echo /navigation/turn_direction
 
 | 手順 | 操作 | 期待される結果 |
 |---|---|---|
-| 1 | 端末1でlaunchを起動 | RVizに教室の地図とロボットが表示される。端末1に`現在：経路なし` |
-| 2 | 端末2で`send_test_goal` | 経路の線が表示され、ロボットが通路を右へ進む。端末1に`現在：直進` |
-| 3 | ロボットが通路を進んでいる間に、RVizの「Publish Point」を押し、ロボットの前方の通路（例：x=4.1, y=3.0付近）をクリック | 赤い椅子が現れ、水色の点とcostmapに反映される。経路が迂回するものに変わり、端末1に`現在：左折`または`現在：右折` |
-| 4 | そのまま待つ | ロボットが椅子を避けて目的地へ向かう。近づくと`現在：まもなく到着`、端末2に`目的地に到着しました` |
+| 1 | 端末1でlaunchを起動 | RVizに教室の地図とロボットが表示される。端末1に`進行方向：NO_PATH` |
+| 2 | 端末2で`send_test_goal` | 経路の線が表示され、ロボットが通路を右へ進む。端末1に`進行方向：STRAIGHT` |
+| 3 | ロボットが通路を進んでいる間に、RVizの「Publish Point」を押し、ロボットの前方の通路（例：x=4.1, y=3.0付近）をクリック | 赤い椅子が現れ、水色の点とcostmapに反映される。経路が迂回するものに変わり、端末1に`進行方向：LEFT`または`進行方向：RIGHT` |
+| 4 | そのまま待つ | ロボットが椅子を避けて目的地へ向かう。近づくと`進行方向：ARRIVING`、端末2に`目的地に到着しました` |
 | 5 | 赤い椅子をもう一度「Publish Point」でクリック | 椅子が消える。ロボットのLiDARが通過すると、costmapからも消える |
 
 補足：

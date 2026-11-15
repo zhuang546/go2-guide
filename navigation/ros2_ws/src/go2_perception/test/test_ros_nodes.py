@@ -1,0 +1,263 @@
+"""Humbleの実メッセージ/TFで回帰確認。駆動指令も実機接続も行わない。"""
+
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from action_msgs.msg import GoalStatus, GoalStatusArray
+from geometry_msgs.msg import PoseStamped, TransformStamped, Twist
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
+import numpy as np
+import pytest
+import rclpy
+from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs_py import point_cloud2
+from std_msgs.msg import Header
+
+from go2_perception.turn_guide_node import TurnGuide
+
+
+class Recorder:
+    def __init__(self):
+        self.messages = []
+
+    def publish(self, message):
+        self.messages.append(message)
+
+
+def test_main_handles_context_already_shutdown_by_signal():
+    from go2_perception.turn_guide_node import main
+    with patch("go2_perception.turn_guide_node.rclpy.spin", side_effect=lambda node: rclpy.shutdown()):
+        main()
+    assert not rclpy.ok()
+
+
+@pytest.fixture
+def guide():
+    rclpy.init()
+    node = TurnGuide()
+    node._publisher, node._status_pub = Recorder(), Recorder()
+    yield node
+    node.destroy_node()
+    rclpy.shutdown()
+
+
+def status(node, code, goal=1):
+    message = GoalStatusArray()
+    value = GoalStatus()
+    value.goal_info.goal_id.uuid = [goal] * 16
+    value.goal_info.stamp.sec = goal
+    value.status = code
+    message.status_list = [value]
+    node._on_status(message)
+
+
+def plan(node):
+    message = Path()
+    message.header.frame_id = "map"
+    message.header.stamp = node.get_clock().now().to_msg()
+    for x in (0., 1., 2.):
+        pose = PoseStamped()
+        pose.pose.position.x = x
+        message.poses.append(pose)
+    node._on_path(message)
+
+
+def test_cancel_finish_preempt_clear_paths_and_ignore_late_plan(guide):
+    status(guide, 2)
+    plan(guide)
+    assert guide._path is not None
+    for code in (3, 4, 5, 6):
+        status(guide, code)
+        assert guide._path is None
+        plan(guide)
+        assert guide._path is None
+        status(guide, 2)
+        plan(guide)
+    status(guide, 2, goal=2)
+    assert guide._path is None
+
+
+def test_tf_failure_replaces_previous_guidance_and_odom_is_independent(guide):
+    status(guide, 2)
+    plan(guide)
+    guide._state = "LEFT"
+    guide._tick()
+    assert guide._publisher.messages[-1].data == "TF_UNAVAILABLE"
+    odom = Odometry()
+    odom.header.stamp = guide.get_clock().now().to_msg()
+    odom.child_frame_id = "base_link"
+    odom.twist.twist.linear.x = -0.2
+    guide._on_odom(odom)
+    command = Twist()
+    command.linear.x = 0.3
+    guide._on_command(command)
+    guide._tick()
+    report = json.loads(guide._status_pub.messages[-1].data)
+    assert report["motion"] == "REVERSING"
+    assert report["command_intent"] == "MOVING_FORWARD"
+    odom.header.stamp.sec -= 10
+    guide._tick()
+    assert json.loads(guide._status_pub.messages[-1].data)["motion"] == "UNKNOWN"
+
+
+def test_stale_plan_and_navigation_are_invalidated(guide):
+    status(guide, 2)
+    plan(guide)
+    guide._path.header.stamp.sec -= 10
+    guide._tick()
+    assert guide._publisher.messages[-1].data == "PATH_STALE"
+    assert guide._path is None
+    plan(guide)
+    guide._nav.updated -= 10
+    guide._tick()
+    assert guide._publisher.messages[-1].data == "NAVIGATION_STALE"
+    assert guide._path is None
+
+
+def test_native_lesson_state_without_odom_and_command_observation(guide):
+    now = guide._now()
+    message = SimpleNamespace(position=[0., 0., 0.], imu_state=SimpleNamespace(rpy=[0., 0., 0.]))
+    guide._now = lambda: now
+    guide._on_sport(message)
+    now += .2
+    message.position[0] = -.04
+    guide._on_sport(message)
+    request = SimpleNamespace(header=SimpleNamespace(identity=SimpleNamespace(api_id=1008)),
+                              parameter='{"x":0.2,"y":0,"z":0}')
+    guide._on_request(request)
+    guide._tick()
+    report = json.loads(guide._status_pub.messages[-1].data)
+    assert report['motion'] == 'REVERSING'
+    assert report['motion_source'] == 'sportmodestate_pose_delta'
+    assert report['command_intent'] == 'MOVING_FORWARD'
+    assert report['command_source'] == 'sport_request'
+    now += 1
+    guide._tick()
+    assert json.loads(guide._status_pub.messages[-1].data)['motion'] == 'UNKNOWN'
+
+
+def test_diagnostic_serializes_real_camera_info(tmp_path):
+    from go2_perception.check_inputs import CheckInputs
+    rclpy.init()
+    node = CheckInputs()
+    node._output = tmp_path
+    try:
+        info = CameraInfo()
+        info.width, info.height = 640, 480
+        info.k = [500., 0., 320., 0., 500., 240., 0., 0., 1.]
+        node._receive("camera_info", info)
+        node.finish()
+        report = json.loads((tmp_path / "report.json").read_text())
+        assert report["inputs"]["camera_info"]["calibrated"] is True
+        assert (tmp_path / "camera_info.yaml").exists()
+        assert report["inputs"]["cloud"]["received"] == 0
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_detour_requires_blocked_old_and_clear_new_route(guide):
+    status(guide, 2)
+    guide._pose = lambda frame: (0.5, 0.5, 0.0)
+    old = Path()
+    old.header.frame_id = "map"
+    old.header.stamp = guide.get_clock().now().to_msg()
+    for x, y in [(0.5, 0.5), (1.5, 0.5), (2.5, 0.5)]:
+        p = PoseStamped()
+        p.pose.position.x, p.pose.position.y = x, y
+        old.poses.append(p)
+    new = Path()
+    new.header = old.header
+    for x, y in [(0.5, 0.5), (1.5, 1.5), (2.5, 0.5)]:
+        p = PoseStamped()
+        p.pose.position.x, p.pose.position.y = x, y
+        new.poses.append(p)
+    guide._on_path(old)
+    guide._on_path(new)
+    guide._tick()
+    assert json.loads(guide._status_pub.messages[-1].data)["avoidance"] == "UNKNOWN"
+    grid = OccupancyGrid()
+    grid.header = old.header
+    grid.info.width, grid.info.height, grid.info.resolution = 3, 3, 1.0
+    grid.info.origin.orientation.w = 1.0
+    grid.data = [0, 100, 0, 0, 0, 0, 0, 0, 0]
+    guide._on_costmap(grid)
+    guide._on_path(old)
+    guide._on_path(new)
+    guide._tick()
+    assert json.loads(guide._status_pub.messages[-1].data)["avoidance"] == "DETOUR_INFERRED"
+    status(guide, 4)
+    guide._tick()
+    assert json.loads(guide._status_pub.messages[-1].data)["avoidance"] == "UNKNOWN"
+
+
+class FakeModel:
+    def __call__(self, *args, **kwargs):
+        class Boxes:
+            xyxy = np.array([[220., 100., 420., 300.]])
+            cls = np.array([0.])
+            conf = np.array([0.9])
+
+        class Result:
+            names = {0: "chair"}
+            boxes = Boxes()
+
+        return [Result()]
+
+
+def test_synchronized_yolo_lidar_to_event_and_continuous_measurements():
+    from go2_perception.object_detector_node import ObjectDetector
+    rclpy.init()
+    with patch("go2_perception.object_detector_node.YOLO", return_value=FakeModel()):
+        node = ObjectDetector()
+    try:
+        node._event_pub, node._measurement_pub = Recorder(), Recorder()
+        transform = TransformStamped()
+        transform.header.frame_id, transform.child_frame_id = "base_link", "camera_optical"
+        q = transform.transform.rotation
+        q.x, q.y, q.z, q.w = -0.5, 0.5, -0.5, 0.5
+        node._tf_buffer.set_transform_static(transform, "test")
+        info = CameraInfo()
+        info.width, info.height, info.header.frame_id = 640, 480, "camera_optical"
+        info.k = [500., 0., 320., 0., 500., 240., 0., 0., 1.]
+        node._on_info(info)
+        image = Image()
+        image.header.frame_id, image.header.stamp = "camera_optical", node.get_clock().now().to_msg()
+        image.width, image.height, image.step = 640, 480, 1920
+        image.encoding, image.data = "bgr8", bytes(640 * 480 * 3)
+        cloud = point_cloud2.create_cloud_xyz32(
+            Header(stamp=image.header.stamp, frame_id="base_link"), [[1.5, 0., 0.]])
+        node._image_sub.signalMessage(image)
+        node._cloud_sub.signalMessage(cloud)
+        assert json.loads(node._event_pub.messages[-1].data)["distance_m"] == 1.5
+        node._last_run = float("-inf")
+        node._on_pair(image, cloud)
+        assert len(node._event_pub.messages) == 1
+        assert len(node._measurement_pub.messages) == 2
+        # 標準raw CameraInfoのDと、rectified画像のP/Rの両方に対応する。
+        info.distortion_model, info.d = "plumb_bob", [0.01, 0., 0., 0., 0.]
+        node._last_run = float("-inf")
+        node._on_pair(image, cloud)
+        assert len(node._measurement_pub.messages) == 3
+        node._rectified = True
+        info.r = np.eye(3).ravel().tolist()
+        info.p = [500., 0., 320., 0., 0., 500., 240., 0., 0., 0., 1., 0.]
+        node._last_run = float("-inf")
+        node._on_pair(image, cloud)
+        assert len(node._measurement_pub.messages) == 4
+        # 未校正で記録したraw bagは、後からYAMLのK/Dを指定して再処理できる。
+        image.header.stamp = node.get_clock().now().to_msg()
+        cloud.header.stamp = image.header.stamp
+        node._rectified, node._info = False, None
+        node._calibration = ((640, 480), np.asarray(info.k).reshape(3, 3), np.zeros(5))
+        node._last_run = float("-inf")
+        node._on_pair(image, cloud)
+        assert len(node._measurement_pub.messages) == 5
+        image.header.stamp.sec -= 10
+        node._last_run = float("-inf")
+        node._on_pair(image, cloud)
+        assert len(node._measurement_pub.messages) == 5
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

@@ -43,6 +43,10 @@ class GuidanceTest(unittest.TestCase):
         self.assertAlmostEqual(
             yaw_from_quaternion(0.0, 0.0, sin(pi / 8), cos(pi / 8)), pi / 4)
 
+    def test_far_from_endpoint_is_not_arriving(self):
+        self.assertNotEqual(self.classify(line((0, 0), (5, 0)), 5.0, 5.0), "ARRIVING")
+        self.assertEqual(self.classify(line((0, 0), (5, 0)), 5.0, 5.0), "RIGHT")
+
 
 if __name__ == "__main__":
     unittest.main()

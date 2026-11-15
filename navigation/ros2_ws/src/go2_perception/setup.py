@@ -26,6 +26,10 @@ setup(
             "object_detector = go2_perception.object_detector_node:main",
             "turn_guide = go2_perception.turn_guide_node:main",
             "build_map = go2_perception.map_builder:main",
+            "go2_camera = go2_perception.camera_bridge:main",
+            "check_inputs = go2_perception.check_inputs:main",
+            "distance_check = go2_perception.distance_check:main",
+            "collect_session = go2_perception.collect_session:main",
         ],
     },
 )

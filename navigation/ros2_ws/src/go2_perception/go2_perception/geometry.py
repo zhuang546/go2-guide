@@ -55,22 +55,27 @@ def pixel_bearing(u, v, k, rotation):
     return atan2(ray[1], ray[0])
 
 
-def locate_box(box, k, rotation, points):
-    """検出枠の左右端が作る方位の扇形内で最も近い点の水平距離と、扇形の中心方位を返す。
+def locate_box(box, k, rotation, points, translation=(0.0, 0.0, 0.0)):
+    """点群を歪み補正済み画像へ投影し、枠内の最近点の水平距離・方位を返す。
 
     boxは(x1, y1, x2, y2)画素、pointsはcrop_obstacles済みのロボット座標系の点。
     点がない、または内部パラメータが未校正（fx/fy <= 0）なら(None, None)。
-    方位の比較は±πをまたがない前向きカメラを前提とする。
+    rotation/translationはoptical frame→base_frameの外部パラメーター。
+    前後関係が重なる物体の分離・追跡は行わない。
     """
     if points is None or len(points) == 0 or k[0] <= 0.0 or k[4] <= 0.0:
         return None, None
     x1, y1, x2, y2 = box
-    row = (y1 + y2) / 2.0
-    low, high = sorted((pixel_bearing(x1, row, k, rotation),
-                        pixel_bearing(x2, row, k, rotation)))
-    angles = np.arctan2(points[:, 1], points[:, 0])
-    inside = (angles >= low) & (angles <= high)
+    camera = (np.asarray(points) - np.asarray(translation)) @ np.asarray(rotation)
+    front = camera[:, 2] > 0.0
+    uv = np.full((len(camera), 2), np.nan)
+    uv[front, 0] = k[0] * camera[front, 0] / camera[front, 2] + k[2]
+    uv[front, 1] = k[4] * camera[front, 1] / camera[front, 2] + k[5]
+    inside = (front & (uv[:, 0] >= x1) & (uv[:, 0] <= x2)
+              & (uv[:, 1] >= y1) & (uv[:, 1] <= y2))
     if not inside.any():
         return None, None
-    distance = float(np.hypot(points[inside, 0], points[inside, 1]).min())
-    return distance, (low + high) / 2.0
+    candidates = np.asarray(points)[inside]
+    distances = np.hypot(candidates[:, 0], candidates[:, 1])
+    nearest = candidates[int(np.argmin(distances))]
+    return float(distances.min()), atan2(nearest[1], nearest[0])

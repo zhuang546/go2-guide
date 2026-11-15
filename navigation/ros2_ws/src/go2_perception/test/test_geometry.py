@@ -46,7 +46,15 @@ class GeometryTest(unittest.TestCase):
         distance, bearing = locate_box((220.0, 100.0, 420.0, 300.0), K,
                                        OPTICAL_TO_BASE, points)
         self.assertAlmostEqual(distance, hypot(1.5, 0.1))
-        self.assertAlmostEqual(bearing, 0.0)
+        self.assertAlmostEqual(bearing, atan2(0.1, 1.5))
+
+    def test_projection_uses_vertical_bounds_translation_and_front_of_camera(self):
+        # カメラをbaseより左に0.5m、上に0.2m取り付けたケース。
+        points = np.array([[2.0, 0.5, 0.2], [1.0, 0.5, 2.0], [-1.0, 0.5, 0.2]])
+        distance, bearing = locate_box((300, 220, 340, 260), K, OPTICAL_TO_BASE,
+                                       points, (0.0, 0.5, 0.2))
+        self.assertAlmostEqual(distance, hypot(2.0, 0.5))
+        self.assertAlmostEqual(bearing, atan2(0.5, 2.0))
 
     def test_locate_box_without_points_or_calibration(self):
         box = (220.0, 100.0, 420.0, 300.0)
