@@ -30,6 +30,8 @@ setup(
             "check_inputs = go2_perception.check_inputs:main",
             "distance_check = go2_perception.distance_check:main",
             "collect_session = go2_perception.collect_session:main",
+            "lidar_proximity = go2_perception.lidar_proximity_node:main",
+            "analyze_recording = go2_perception.analyze_recording:main",
         ],
     },
 )

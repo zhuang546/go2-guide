@@ -10,7 +10,7 @@ from nav_msgs.msg import OccupancyGrid, Odometry, Path
 import numpy as np
 import pytest
 import rclpy
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, Image, PointField
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
 
@@ -113,6 +113,26 @@ def test_stale_plan_and_navigation_are_invalidated(guide):
     guide._tick()
     assert guide._publisher.messages[-1].data == "NAVIGATION_STALE"
     assert guide._path is None
+
+
+def test_recorded_clock_skew_is_explicit_for_motion_only(guide):
+    odom = Odometry()
+    odom.header.stamp = guide.get_clock().now().to_msg()
+    odom.header.stamp.sec += 2
+    odom.child_frame_id = 'base_link'
+    odom.twist.twist.linear.x = .2
+    guide._on_odom(odom)
+    guide._tick()
+    assert json.loads(guide._status_pub.messages[-1].data)['motion'] == 'UNKNOWN'
+    guide._odom_receive_time = True
+    guide._tick()
+    report = json.loads(guide._status_pub.messages[-1].data)
+    assert report['motion'] == 'MOVING_FORWARD'
+    assert report['odom_freshness_basis'] == 'receive'
+    assert report['odom_header_age_sec'] < -1
+    guide._odom_time -= 1
+    guide._tick()
+    assert json.loads(guide._status_pub.messages[-1].data)['motion'] == 'UNKNOWN'
 
 
 def test_native_lesson_state_without_odom_and_command_observation(guide):
@@ -258,6 +278,16 @@ def test_synchronized_yolo_lidar_to_event_and_continuous_measurements():
         node._last_run = float("-inf")
         node._on_pair(image, cloud)
         assert len(node._measurement_pub.messages) == 5
+        # Go2の/utlidar/cloudはring(uint16)を含む。Humbleのread_points_numpyでは失敗していた。
+        image.header.stamp = node.get_clock().now().to_msg()
+        fields = [PointField(name=n, offset=o, datatype=d, count=1)
+                  for n, o, d in [("x", 0, 7), ("y", 4, 7), ("z", 8, 7), ("ring", 12, 4)]]
+        go2_cloud = point_cloud2.create_cloud(
+            Header(stamp=image.header.stamp, frame_id="base_link"), fields, [(1.5, 0., 0., 3)])
+        node._last_run = float("-inf")
+        node._on_pair(image, go2_cloud)
+        assert len(node._measurement_pub.messages) == 6
+        assert json.loads(node._measurement_pub.messages[-1].data)["objects"][0]["distance_m"] == 1.5
     finally:
         node.destroy_node()
         rclpy.shutdown()

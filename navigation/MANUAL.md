@@ -25,6 +25,43 @@ source install/setup.bash
 読み取り専用カメラブリッジを自動起動します。SDK/NICが見つからなければ理由を保存して他の収集を続けます。
 SDK導入は[公式手順](https://github.com/unitreerobotics/unitree_sdk2_python#installation)に従い、授業前に行います。
 SDKは任意依存で、既存のROSカメラがあれば不要です。
+今回の収集ではsensor_msgs/Imageが見つからず、SDK経由の画像も未取得です（2026-11-18）。
+ただし2026-11-18はSDK導入後も、`camera_sdk.log`に`DDS_RETCODE_BAD_PARAMETER`が出て画像を取得できませんでした。
+同じログが出たら、次の2つを比べて原因を切り分けます（venvを有効にし、`~/unitree_ros2/setup.sh`をsourceした端末で実行）。
+
+```bash
+NIC=enx9c69d36cc027
+# A: SDKだけ。codeが0で/tmp/go2_front.jpgが開ければSDKとネットワークは正常
+python -c "from unitree_sdk2py.core.channel import ChannelFactoryInitialize as F; from unitree_sdk2py.go2.video.video_client import VideoClient as V; F(0,'$NIC'); c=V(); c.SetTimeout(3.0); c.Init(); code,d=c.GetImageSample(); print('code',code,len(d)); open('/tmp/go2_front.jpg','wb').write(bytes(d))"
+# B: 先にrclpyのノードを作る。AだけがOKなら、ROSとSDKの同一プロセス利用が原因候補
+python -c "import rclpy; rclpy.init(); n=rclpy.create_node('t'); from unitree_sdk2py.core.channel import ChannelFactoryInitialize as F; from unitree_sdk2py.go2.video.video_client import VideoClient as V; F(0,'$NIC'); V(); print('OK')"
+```
+
+Aも失敗する場合は、`env -u CYCLONEDDS_URI python -c "…Aと同じ…"`でCycloneDDS設定の影響も確認します。
+
+
+### 有線LANの接続確認（2026-11-18の実機で確認した手順）
+
+- Parallelsでは、USB-LANアダプタを差したときの選択で「Parallels（Ubuntu）」側に接続します。Ubuntuに`enx…`という名前のNICが現れます。
+- PC側のNICにGo2と同じサブネットの固定IPを付けます（例：`192.168.123.222/24`）。Go2本体は`192.168.123.161`です。自分のIPへのpingは接続確認になりません。
+- 公式`unitree_ros2`の`setup.sh`は`/opt/ros/foxy`とNIC`enp3s0`が固定されています。Humbleでは両方を書き換えます。
+  書き換えないと、入口スクリプトが自動で読み込んだときに停止するか、別のNICを使います。
+
+```bash
+NIC=enx9c69d36cc027   # ip -br linkで確認した名前に置き換える
+sudo ip link set $NIC up
+sudo ip addr add 192.168.123.222/24 dev $NIC
+ping -c 3 192.168.123.161
+sudo apt install ros-humble-rmw-cyclonedds-cpp ros-humble-rosidl-generator-dds-idl libyaml-cpp-dev
+git clone https://github.com/unitreerobotics/unitree_ros2 ~/unitree_ros2
+(source /opt/ros/humble/setup.bash && cd ~/unitree_ros2/cyclonedds_ws && colcon build)   # venvを有効にしていない端末で
+sed -i "s#/opt/ros/foxy#/opt/ros/humble#; s#enp3s0#$NIC#" ~/unitree_ros2/setup.sh
+source ~/unitree_ros2/setup.sh && ros2 daemon stop
+ros2 topic echo /sportmodestate --once
+```
+
+Apple SiliconのParallels（aarch64）では、SDKが要求する`cyclonedds==0.10.2`にLinux aarch64用のwheelがありません。
+SDKのREADMEの手順でCyclone DDS 0.10.xをビルドし、`CYCLONEDDS_HOME`を設定してからvenvに導入します。
 
 ## 2. 現場ではこのコマンドを実行する
 
@@ -165,3 +202,90 @@ ARRIVEDはNav2成功、ARRIVINGは経路の近接案内です。
 DETOUR_INFERREDはcostmapと経路変化による推定で、停止原因や全ての局所回避を保証しません。
 入出力の詳細は[インターフェース仕様](docs/navigation_interfaces.md)、実機なしの検証は[TESTING.md](TESTING.md)、
 教材から確定できた情報は[教材の確認結果](docs/course_evidence.md)を参照してください。
+
+## 7. 次回のLAN接続で実際に検査する（2026-11-18のデータを反映）
+
+### 訪問前: ビルドする
+
+```bash
+cd ~/hackaton_proj/go2-guide
+source /opt/ros/humble/setup.bash
+source navigation/.venv/bin/activate
+cd navigation/ros2_ws
+python -m colcon build --symlink-install --packages-select go2_perception
+source install/setup.bash
+```
+
+### カメラなし: 一つのコマンドで検査・記録する
+
+有線LANと授業環境を前回同様に接続した後、リポジトリのルートで実行します。
+
+```bash
+bash navigation/scripts/test_go2_field.sh 60
+```
+
+60秒間、近接通知と実測運動を起動して結果を自動収集します。
+既知のLiDAR変換をstatic TFで発行し、`/utlidar/cloud`と`/utlidar/robot_odom`を使います。
+結果の`.tar.gz`には`/navigation/proximity`、`navigation_state`、元の点群、起動ログも入ります。
+Nav2やロボットの駆動を起動するコマンドではありません。
+
+この間、まず通常の立位で停止して記録し、その後前方の物体を一つ近づけたり遠ざけたりします。
+床から十分高く幅のある箱などから試し、物体の配置・基準点・巻尺距離を写真/メモで残します。
+ロボット自体を歩かせる必要はありません。値を読み取らず圧縮ファイルをそのまま渡せます。
+物体名や「その物体の正確な距離」の合格判定にはカメラと実測真値が引き続き必要です。
+
+表示を見たいときだけ、別端末で次を実行します。
+
+```bash
+source /opt/ros/humble/setup.bash
+source navigation/ros2_ws/install/setup.bash
+ros2 topic echo /navigation/proximity
+```
+
+front.near=trueは前方2m以内に点群の支持があるという意味です。
+nullは観測不足、STALEは更新停止です。既存環境にも物体があるため、開始直後からtrueでも異常とは限りません。
+今回の2,726スキャンでは2,548スキャンで前方距離を計算できましたが、巻尺真値がなく精度合格は未判定です。
+
+同じ機体で既にLiDAR TFを別の担当が発行している場合は重複を避けます。
+
+```bash
+bash navigation/scripts/test_go2_field.sh 60 publish_lidar_tf:=false
+```
+
+### 手動起動またはカメラ付きの次段階
+
+```bash
+ros2 launch go2_perception go2_field.launch.py
+```
+
+カメラ画像・適切なCameraInfo・base_linkからカメラoptical frameへのTFを用意できた後だけ、
+次のオプションでYOLOも起動します。
+
+```bash
+ros2 launch go2_perception go2_field.launch.py enable_detector:=true \
+  image_topic:=/camera/image_raw camera_info_topic:=/camera/camera_info
+```
+
+画像・点群headerのクロック差も補正/同期する必要があります。
+現在のbagではGo2 headerがPCより0.21〜1.83秒先で、画像とのheader同期や鮮度検査を通らない可能性があります。
+LiDAR専用の受信時刻判定はこの問題を隠してYOLOを成功扱いにするものではありません。
+カメラのSDK初期化エラーと校正・TFは未解決なので、次回はまずカメラなしの検査を完了させます。
+
+`go2_field.launch.py`はmap→base_linkやodom→base_linkの動的TFを生成しません。
+Nav2の移動・回避を検査する段階では、経路/統合担当の地図・localization・時刻同期・速度ブリッジが別途必要です。
+Go2内蔵回避が有効だったことだけで、こちらのNav2/YOLOによる回避が動いたとは判断しません。
+
+### 取得済みデータを再解析するCLI
+
+この処理はbagの内容をTopicへ再生せず読み取るだけです。実機への接続は不要です。
+
+```bash
+ros2 run go2_perception analyze_recording \
+  navigation/bags/survey_20261118T052921782432Z \
+  navigation/bags/survey_20261118T053910447595Z \
+  navigation/bags/survey_20261118T055221944777Z \
+  --output /tmp/go2_field_validation.json
+```
+
+対応点からの内部変換、床平面、headerと受信の時刻差、全スキャンの近接通知を再計算します。
+根拠の小さいJSONは`docs/field_validation_20261118.json`に保存し、大容量の原本bagはGit除外のまま保管します。

@@ -1,0 +1,18 @@
+# 2026-11-18の同一機体の点群対応から推定した内部変換。物理的な取付位置の実測ではない。
+base_frame: base_link
+lidar_frame: utlidar_lidar
+cloud_topic: /utlidar/cloud
+odom_topic: /utlidar/robot_odom
+translation_m:
+- 0.28216003809404777
+- 4.948186828335199e-08
+- -4.133937131500787e-08
+quaternion_xyzw:
+- -0.8713116376770845
+- 0.4730810141067688
+- -0.11461848686770093
+- 0.062233323937798915
+source_sessions:
+- survey_20261118T052921782432Z
+- survey_20261118T053910447595Z
+- survey_20261118T055221944777Z

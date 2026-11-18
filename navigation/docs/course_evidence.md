@@ -16,7 +16,8 @@ PDFは`ros2_go2/第3課程_フィジカルAIの社会実装を担う人材育成
 
 **この資料だけでは未確定:** カメラのROS Topic、K/D/P/R、カメラ/LiDARの正確なTF、
 床基準の高さ、Nav2/標準odom/速度ブリッジの提供状況、巻尺による距離真値。
-`/utlidar/cloud`は従来の公式ROS2資料による候補であり、今回の授業資料で確定したTopicではありません。
+`/utlidar/cloud`は従来の公式ROS2資料による候補であり、授業資料で確定したTopicではありません。
+2026-11-18の実機収集でTopic・frameを確認しました（[navigation_interfaces.md](navigation_interfaces.md)の「実機で確認した入力」）。
 
 SportModeStateのvelocityがどの座標系かは添付資料に明記されていません。
 その値をそのままbody速度へ変換せず、授業デモで使用するposition/yawの差分から推定します。

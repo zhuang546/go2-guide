@@ -26,10 +26,10 @@ from rclpy.time import Time
 from rcl_interfaces.srv import GetParameters, ListParameters
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.utilities import get_message
-from sensor_msgs_py import point_cloud2
 from tf2_ros import Buffer, TransformListener
 import yaml
 
+from go2_perception.pointcloud import read_xyz
 from go2_perception.geometry import quaternion_matrix, transform_points
 from go2_perception.sport_motion import PoseVelocity
 
@@ -42,9 +42,11 @@ TYPES = {
     "unitree_go/msg/SportModeState", "unitree_go/msg/LowState", "unitree_api/msg/Request",
     "unitree_api/msg/Response", "action_msgs/msg/GoalStatusArray", "nav2_msgs/msg/BehaviorTreeLog",
     "nav2_msgs/action/NavigateToPose_FeedbackMessage",
+    # SDKのVideoClientはROSと同じプロセスで失敗した(2026-11-18)。前方映像の原データもbagに残す。
+    "unitree_go/msg/Go2FrontVideoData",
 }
 OUTPUT_TOPICS = {"/navigation/obstacle_event", "/navigation/obstacle_measurements",
-                 "/navigation/navigation_state", "/navigation/turn_direction"}
+                 "/navigation/navigation_state", "/navigation/turn_direction", "/navigation/proximity"}
 
 
 def slug(topic):
@@ -291,7 +293,7 @@ class SessionCollector(Node):
                 sample = finite_json(message_to_ordereddict(message, truncate_length=32))
                 write_json(self.output / "samples" / (slug(topic) + ".json"), sample)
                 if self.records[topic]["type"] == "sensor_msgs/msg/PointCloud2":
-                    xyz = point_cloud2.read_points_numpy(message, field_names=["x", "y", "z"], skip_nans=True)
+                    xyz = read_xyz(message)
                     np.savez_compressed(self.output / (slug(topic) + "_raw.npz"), xyz=xyz)
                     tf = self._buffer.lookup_transform(self.args.base_frame, message.header.frame_id, Time())
                     t, q = tf.transform.translation, tf.transform.rotation
@@ -392,8 +394,9 @@ def main(argv=None):
     parser.add_argument("--square", type=float, default=0.025)
     parser.add_argument("--measurements", type=Path)
     parser.add_argument("--notes", default="")
-    parser.add_argument("--camera-interface", default="")
+    parser.add_argument("--camera-interface", default="enx9c69d36cc027")
     parser.add_argument("--no-camera-sdk", action="store_true")
+    parser.add_argument("--extra-file", type=Path, action="append", default=[])
     args = parser.parse_args(argv)
     if args.duration <= 0 or (args.mode == "distance" and (args.truth_distance is None or args.truth_distance <= 0)):
         parser.error("durationは正、distanceモードでは正の--truth-distanceが必要です。")
@@ -442,6 +445,13 @@ def main(argv=None):
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+    for index, path in enumerate(args.extra_file):
+        target = output / "run_logs" / (str(index) + "_" + path.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file():
+            shutil.copyfile(path, target)
+        else:
+            write_json(target.with_suffix(".missing.json"), {"missing_file": str(path)})
     archive = output.with_name(output.name + ".tar.gz")
     with tarfile.open(archive, "w:gz", compresslevel=1) as stream:
         stream.add(output, arcname=output.name)

@@ -1,0 +1,350 @@
+[
+  {
+    "session": "survey_20261118T052921782432Z",
+    "counts": {
+      "/utlidar/cloud": 897,
+      "/utlidar/cloud_base": 895,
+      "/utlidar/robot_odom": 8624
+    },
+    "cloud_fields": [
+      {
+        "name": "x",
+        "datatype": 7,
+        "offset": 0
+      },
+      {
+        "name": "y",
+        "datatype": 7,
+        "offset": 4
+      },
+      {
+        "name": "z",
+        "datatype": 7,
+        "offset": 8
+      },
+      {
+        "name": "intensity",
+        "datatype": 7,
+        "offset": 16
+      },
+      {
+        "name": "ring",
+        "datatype": 4,
+        "offset": 20
+      },
+      {
+        "name": "time",
+        "datatype": 7,
+        "offset": 24
+      }
+    ],
+    "matched_pairs_total": 1385463,
+    "fitted_pairs_sampled": 192651,
+    "lidar_to_base": {
+      "rotation": [
+        [
+          0.5261139148408734,
+          -0.8101358058675526,
+          0.25861965250564595
+        ],
+        [
+          -0.8386681638826586,
+          -0.5446427369268747,
+          1.579008191527399e-06
+        ],
+        [
+          0.14085403615267836,
+          -0.21689689984906257,
+          -0.9659792313167843
+        ]
+      ],
+      "translation_m": [
+        0.28216003512254517,
+        4.58504371414481e-08,
+        -4.207280834833682e-08
+      ],
+      "rms_residual_m": 2.036738518800244e-07,
+      "max_sampled_residual_m": 3.855681116285669e-06
+    },
+    "floor": {
+      "z_at_base_origin_m": -0.3664605912654389,
+      "tilt_deg": 0.8030779859326983,
+      "inliers": 8515,
+      "candidate_samples": 12000
+    },
+    "received_minus_header_sec_percentiles_0_50_95_100": {
+      "/utlidar/cloud": [
+        -1.757566385,
+        -0.678374163,
+        -0.6639063956,
+        -0.650913771
+      ],
+      "/utlidar/cloud_base": [
+        -1.75622667,
+        -0.677060583,
+        -0.6621445925,
+        -0.600442192
+      ],
+      "/utlidar/robot_odom": [
+        -1.82527963,
+        -0.7462728385,
+        -0.7318146995,
+        -0.657929097
+      ]
+    },
+    "odom_z_median_m": 0.31472674012184143,
+    "absolute_twist_p95": [
+      7.409375513134362e-09,
+      7.848813776689666e-09,
+      0.011717907153069973
+    ],
+    "limitations": [
+      "stationary_sessions_only",
+      "no_camera_calibration",
+      "no_manual_distance_truth",
+      "inferred_internal_transform_not_physical_mount_measurement"
+    ],
+    "lidar_proximity_replay": {
+      "frames": 897,
+      "front_observed_frames": 840,
+      "front_distance_percentiles_0_50_95_100_m": [
+        1.4251429184346245,
+        1.6466703013424207,
+        3.0043692519997096,
+        3.251231967545338
+      ]
+    }
+  },
+  {
+    "session": "survey_20261118T053910447595Z",
+    "counts": {
+      "/utlidar/cloud": 920,
+      "/utlidar/cloud_base": 920,
+      "/utlidar/robot_odom": 8982
+    },
+    "cloud_fields": [
+      {
+        "name": "x",
+        "datatype": 7,
+        "offset": 0
+      },
+      {
+        "name": "y",
+        "datatype": 7,
+        "offset": 4
+      },
+      {
+        "name": "z",
+        "datatype": 7,
+        "offset": 8
+      },
+      {
+        "name": "intensity",
+        "datatype": 7,
+        "offset": 16
+      },
+      {
+        "name": "ring",
+        "datatype": 4,
+        "offset": 20
+      },
+      {
+        "name": "time",
+        "datatype": 7,
+        "offset": 24
+      }
+    ],
+    "matched_pairs_total": 1419366,
+    "fitted_pairs_sampled": 198189,
+    "lidar_to_base": {
+      "rotation": [
+        [
+          0.5261139144548324,
+          -0.8101358062782098,
+          0.25861965200457504
+        ],
+        [
+          -0.8386681642156206,
+          -0.5446427364141617,
+          1.579174929458915e-06
+        ],
+        [
+          0.14085403561209534,
+          -0.21689689960266337,
+          -0.9659792314509347
+        ]
+      ],
+      "translation_m": [
+        0.2821600370831816,
+        5.0759946759737495e-08,
+        -4.17393434815061e-08
+      ],
+      "rms_residual_m": 2.1104627218251088e-07,
+      "max_sampled_residual_m": 3.5924544192354127e-06
+    },
+    "floor": {
+      "z_at_base_origin_m": -0.3652819583594729,
+      "tilt_deg": 0.8590273877547615,
+      "inliers": 7995,
+      "candidate_samples": 12000
+    },
+    "received_minus_header_sec_percentiles_0_50_95_100": {
+      "/utlidar/cloud": [
+        -0.255062476,
+        -0.22980263099999998,
+        -0.21682945195,
+        -0.210038748
+      ],
+      "/utlidar/cloud_base": [
+        -0.253448136,
+        -0.2285864805,
+        -0.2156128762,
+        -0.209272847
+      ],
+      "/utlidar/robot_odom": [
+        -0.312442481,
+        -0.296999557,
+        -0.283796486,
+        -0.245946453
+      ]
+    },
+    "odom_z_median_m": 0.3147275149822235,
+    "absolute_twist_p95": [
+      7.440636551336861e-09,
+      7.98171209126508e-09,
+      0.011717907153069973
+    ],
+    "limitations": [
+      "stationary_sessions_only",
+      "no_camera_calibration",
+      "no_manual_distance_truth",
+      "inferred_internal_transform_not_physical_mount_measurement"
+    ],
+    "lidar_proximity_replay": {
+      "frames": 920,
+      "front_observed_frames": 859,
+      "front_distance_percentiles_0_50_95_100_m": [
+        0.7950566912559837,
+        1.6357913302003706,
+        3.0035050363308318,
+        3.2902816706451397
+      ]
+    }
+  },
+  {
+    "session": "survey_20261118T055221944777Z",
+    "counts": {
+      "/utlidar/cloud": 909,
+      "/utlidar/cloud_base": 908,
+      "/utlidar/robot_odom": 8950
+    },
+    "cloud_fields": [
+      {
+        "name": "x",
+        "datatype": 7,
+        "offset": 0
+      },
+      {
+        "name": "y",
+        "datatype": 7,
+        "offset": 4
+      },
+      {
+        "name": "z",
+        "datatype": 7,
+        "offset": 8
+      },
+      {
+        "name": "intensity",
+        "datatype": 7,
+        "offset": 16
+      },
+      {
+        "name": "ring",
+        "datatype": 4,
+        "offset": 20
+      },
+      {
+        "name": "time",
+        "datatype": 7,
+        "offset": 24
+      }
+    ],
+    "matched_pairs_total": 1386907,
+    "fitted_pairs_sampled": 195718,
+    "lidar_to_base": {
+      "rotation": [
+        [
+          0.5261139131197385,
+          -0.8101358074656138,
+          0.2586196510009912
+        ],
+        [
+          -0.8386681651556058,
+          -0.5446427349667274,
+          1.5787911534349061e-06
+        ],
+        [
+          0.1408540350020748,
+          -0.21689689880217594,
+          -0.965979231719623
+        ]
+      ],
+      "translation_m": [
+        0.28216003809404777,
+        4.948186828335199e-08,
+        -4.133937131500787e-08
+      ],
+      "rms_residual_m": 2.0493176994007005e-07,
+      "max_sampled_residual_m": 2.9832908661861613e-06
+    },
+    "floor": {
+      "z_at_base_origin_m": -0.36644308022977556,
+      "tilt_deg": 0.901973136962838,
+      "inliers": 8170,
+      "candidate_samples": 12000
+    },
+    "received_minus_header_sec_percentiles_0_50_95_100": {
+      "/utlidar/cloud": [
+        -0.612674191,
+        -0.596423459,
+        -0.5832252686,
+        -0.56735614
+      ],
+      "/utlidar/cloud_base": [
+        -0.611696993,
+        -0.595061858,
+        -0.5819170448,
+        -0.50587339
+      ],
+      "/utlidar/robot_odom": [
+        -0.678997991,
+        -0.6635040809999999,
+        -0.64981833705,
+        -0.551980362
+      ]
+    },
+    "odom_z_median_m": 0.31472668051719666,
+    "absolute_twist_p95": [
+      7.466980989079273e-09,
+      8.094143844061813e-09,
+      0.011717907153069973
+    ],
+    "limitations": [
+      "stationary_sessions_only",
+      "no_camera_calibration",
+      "no_manual_distance_truth",
+      "inferred_internal_transform_not_physical_mount_measurement"
+    ],
+    "lidar_proximity_replay": {
+      "frames": 909,
+      "front_observed_frames": 849,
+      "front_distance_percentiles_0_50_95_100_m": [
+        1.135061131954747,
+        1.4741349181765004,
+        3.0050732136235743,
+        3.253441115755601
+      ]
+    }
+  }
+]

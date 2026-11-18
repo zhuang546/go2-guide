@@ -41,6 +41,7 @@ class TurnGuide(Node):
         self._path_timeout = p("path_timeout", 3.0)
         self._nav_timeout = p("navigation_timeout", 3.0)
         self._sensor_timeout = p("motion_timeout", 0.5)
+        self._odom_receive_time = p("odom_use_received_time", False)
         self._sport = PoseVelocity(timeout=self._sensor_timeout)
         self._sport_command = None
         self._sport_command_time = float("-inf")
@@ -205,9 +206,12 @@ class TurnGuide(Node):
                 except TransformException:
                     direction = "TF_UNAVAILABLE"
         motion, velocity, motion_source = "UNKNOWN", None, "unavailable"
+        odom_age = None
         if self._odom is not None:
             age = now - Time.from_msg(self._odom.header.stamp).nanoseconds / 1e9
-            if (0 <= age <= self._sensor_timeout and now - self._odom_time <= self._sensor_timeout
+            odom_age = age
+            if ((self._odom_receive_time or 0 <= age <= self._sensor_timeout)
+                    and 0 <= now - self._odom_time <= self._sensor_timeout
                     and self._odom.child_frame_id == self._base_frame):
                 t = self._odom.twist.twist
                 velocity = [t.linear.x, t.linear.y, t.angular.z]
@@ -236,6 +240,8 @@ class TurnGuide(Node):
         report = {
             "stamp_sec": now, "navigation": nav, "goal_id": self._nav.goal_id,
             "motion": motion, "motion_source": motion_source, "velocity": velocity,
+            "odom_header_age_sec": odom_age,
+            "odom_freshness_basis": "receive" if self._odom_receive_time else "header_and_receive",
             "command_intent": command, "command_source": command_source, "guidance": direction,
             "behavior": sorted(self._behaviors) if nav == "EXECUTING" else [],
             "avoidance": "DETOUR_INFERRED" if nav == "EXECUTING" and now < self._detour_until else "UNKNOWN",

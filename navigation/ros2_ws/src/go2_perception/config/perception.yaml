@@ -11,7 +11,7 @@
     cloud_timeout: 0.5       # これより古い点群は距離計算に使わない
     sync_slop: 0.1          # 画像と点群のheader時刻の許容差[s]
     image_is_rectified: false  # rawはK/Dで補正。補正済み画像ではtrueにしてP/Rを使う
-    min_z: -0.20             # base_linkが床から約0.3mと仮定し、床から約0.1m未満を床として除く
+    min_z: -0.26             # 実機(2026-11-18、静止・起立)の床はbase_link基準z≈-0.365。床から約0.1m未満を床として除く
     max_z: 0.60
     max_range: 5.0
     self_box: [-0.40, 0.40, -0.20, 0.20]   # 自分の体とみなす範囲 x_min, x_max, y_min, y_max

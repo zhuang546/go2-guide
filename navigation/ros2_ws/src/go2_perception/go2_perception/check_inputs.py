@@ -12,11 +12,11 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
-from sensor_msgs_py import point_cloud2
 from tf2_ros import Buffer, TransformException, TransformListener
 import yaml
 
 from go2_perception.detection import image_to_bgr
+from go2_perception.pointcloud import read_xyz
 from go2_perception.geometry import crop_obstacles, quaternion_matrix, transform_points
 
 
@@ -102,7 +102,7 @@ class CheckInputs(Node):
                                "projection_matrix": {"rows": 3, "cols": 4, "data": [float(v) for v in m.p]}}
                 (self._output / "camera_info.yaml").write_text(yaml.safe_dump(calibration), encoding="utf-8")
             else:
-                xyz = point_cloud2.read_points_numpy(m, field_names=["x", "y", "z"], skip_nans=True)
+                xyz = read_xyz(m)
                 np.savez_compressed(self._output / "cloud_raw.npz", xyz=xyz)
                 report["inputs"][name]["point_count"] = len(xyz)
                 pose = report["tf"].get(frame, {})

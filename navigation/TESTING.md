@@ -56,7 +56,7 @@ colcon test-result --verbose
 | `go2_perception/test/test_guidance.py` | 直進・左折・右折・まもなく到着の判定 |
 | `go2_perception/test/test_map_builder.py` | PCDの読み込み、地図の格子・PGM・YAMLの書き出し |
 | `go2_perception/test/test_navigation_state.py` | goal交代、通信断、実測速度分類、迂回推定の根拠 |
-| `go2_perception/test/test_ros_nodes.py` | Humble実メッセージ/TF：取消・古い経路・TF失敗・YOLOスタブと点群の接続・診断保存 |
+| `go2_perception/test/test_ros_nodes.py` | Humble実メッセージ/TF：取消・古い経路・TF失敗・YOLOスタブと点群の接続（Go2形式のring uint16を含む）・診断保存 |
 | `go2_perception/test/test_camera_bridge.py` / `test_distance_check.py` | 校正YAML検証、距離誤差統計、検出なしの区別 |
 | `go2_perception/test/test_sport_motion.py` / `test_collect_session.py` | 教材の位置差分、命令観測、自動収集・欠落の保存 |
 | `go2_obstacle_detection_sim/test/test_classroom_world.py` | 架空の教室の地図で、壁が占有・出発地と目的地が自由・ロボットが通れる道がある／仮想LiDARの距離と向き |
@@ -156,3 +156,7 @@ ros2 topic echo /navigation/turn_direction
 | RVizに地図が出ない | 端末1のログにmap_serverのエラーがないか、`/tmp/go2_obstacle_detection_sim/`に地図ができているか |
 | ロボットが動かない | `ros2 topic echo /cmd_vel`で速度指令が出ているか、端末1にNav2のエラーがないか |
 | RVizが非常に遅い | Parallelsなどの仮想マシンでは3Dアクセラレーションの設定を確認する |
+
+`test_field_support.py`は混合型点群、3点支持の近接判定、未来header/欠落/TF不調、内部変換と床平面推定を確認します。
+実機bag3本（計2,726スキャン）のオフライン再解析結果は`docs/field_validation_20261118.json`です。
+カメラ画像・巻尺真値がないため、YOLO認識率や物体ごとの絶対距離精度は未検証です。

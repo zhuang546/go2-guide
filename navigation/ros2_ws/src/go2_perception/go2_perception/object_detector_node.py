@@ -17,13 +17,13 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
-from sensor_msgs_py import point_cloud2
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 from ultralytics import YOLO
 
 from go2_perception.camera_bridge import load_calibration
 from go2_perception.detection import AnnouncementGate, image_to_bgr, make_event
+from go2_perception.pointcloud import read_xyz
 from go2_perception.geometry import (
     crop_obstacles, locate_box, quaternion_matrix, transform_points,
 )
@@ -157,7 +157,7 @@ class ObjectDetector(Node):
         lidar_pose = self._pose_in_base(cloud.header.frame_id)
         if lidar_pose is None:
             return
-        xyz = point_cloud2.read_points_numpy(cloud, field_names=["x", "y", "z"], skip_nans=True)
+        xyz = read_xyz(cloud)
         points = crop_obstacles(transform_points(xyz, *lidar_pose), **self._crop)
 
         result = self._model(image, conf=self._confidence, verbose=False)[0]

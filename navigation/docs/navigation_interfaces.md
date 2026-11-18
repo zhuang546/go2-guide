@@ -106,6 +106,54 @@ Topic名は`perception.launch.py`の引数で変更できます。
 Action名は`navigation_action`、raw/補正済み画像の選択は`image_is_rectified`で指定します。
 raw画像はK/Dで内部補正、補正済み画像はP/Rで投影します。画像/CameraInfoの解像度・frameを一致させてください。
 
+### 実機で確認した入力（2026-11-18）
+
+`navigation/bags/survey_20261118T052921782432Z`、`survey_20261118T053910447595Z`、`survey_20261118T055221944777Z`（各60秒、静止・起立）の結果です。
+再解析結果は[field_validation_20261118.json](field_validation_20261118.json)に保存しています。
+各フレームの対応点を抽出してfloat64で変換を当てはめ、床平面はRANSACで推定しました。
+床の原点zは-0.36646 / -0.36528 / -0.36644m、傾きは約0.8〜0.9°です。
+
+| 項目 | 確認結果 |
+|---|---|
+| LiDAR点群 | `/utlidar/cloud`、frame `utlidar_lidar`、約15Hz、約4,200点。fieldはx/y/z/intensity（float32）、ring（uint16）、time（float32） |
+| Go2内部の変換済み点群 | `/utlidar/cloud_base`（frame `base_link`）は`/utlidar/cloud`の部分集合。0.8〜1.5mにある障害物高さの点の約45%が非公開の条件で除かれるため、物体距離には使わない |
+| TF | `/tf`・`/tf_static`は配信されていない。下記のstatic TFの配信が必要 |
+| `base_link`→`utlidar_lidar` | translation ≈(0.282160, 0, 0)m。float64で再推定した値を`config/go2_field.yaml`に格納 |
+| 床の高さ | `base_link`基準でz≈-0.366m。`min_z=-0.26`は床の約0.10m上を下限とする |
+| 実測運動 | `/utlidar/robot_odom`（nav_msgs/Odometry、frame `odom`、child `base_link`、約150Hz）。`odom_topic:=/utlidar/robot_odom`で使える。静止時の`base_link`のzは0.315 |
+| ネイティブ状態 | `/sportmodestate`（約300Hz）、`/lf/sportmodestate`（約20Hz） |
+| カメラ | 今回の収集ではsensor_msgs/Imageは未取得。SDKはVideoClient初期化でDDS_RETCODE_BAD_PARAMETER。ROS初期化後の失敗は記録されたが、同一プロセスが原因かは未確定。関連報告: [#64](https://github.com/unitreerobotics/unitree_sdk2_python/issues/64)、[#82](https://github.com/unitreerobotics/unitree_sdk2_python/issues/82)、[#118](https://github.com/unitreerobotics/unitree_sdk2_python/issues/118) |
+| 時刻 | Go2のheaderはPC受信時刻より約0.21〜1.83秒先。セッションごと・収集中にも差が変わるため固定補正値は使わない |
+| 前方映像の原データ | `/frontvideostream`（unitree_go/msg/Go2FrontVideoData：time_frame、video720p/360p/180pのuint8配列）がある。配信の有無と符号化形式は未確認。次回の収集からbagに記録する |
+| 内蔵の障害物回避 | `/api/obstacles_avoid/response`が`{"enable":true}`を返していた（有効） |
+
+`base_link`→`utlidar_lidar`は同じheader時刻のcloud/cloud_baseのtime・ring・intensityが一致する点から逆算しました。
+3本で合計4,191,736組を識別し、各フレームを間引いた対応点で変換を当てはめました。
+評価した対応点の最大残差は約0.004mm以下です。これは内部変換の再現誤差で、実物の距離精度ではありません。
+Go2が内部で使う変換と一致しますが、巻尺で取付位置を実測した値ではありません。
+static TFの配信例（Humble）：
+
+```bash
+ros2 run tf2_ros static_transform_publisher \
+  --x 0.282160 --y 0.0 --z 0.0 \
+  --qx -0.871312 --qy 0.473081 --qz -0.114619 --qw 0.062233 \
+  --frame-id base_link --child-frame-id utlidar_lidar
+```
+
+### `/navigation/proximity`（std_msgs/String、5Hz、LiDARのみ）
+
+`go2_field.launch.py`で起動します。statusはNO_DATA/TF_UNAVAILABLE/OK/STALEです。
+OKの場合、sectors.front/left/rightにpoint_count・distance_m・nearを出します。
+前方は±35°、左右はその外側から±90°まで。既定距離は2mで、距離は領域内の3番目に近い点です。
+3点未満ならdistance_m/nearはnullです。「障害物なし」「安全」とは解釈しません。
+物体名の識別も速度指令も行いません。カメラなしで点群・TF・床フィルターを検査する出力です。
+
+新鮮さはmonotonic受信時刻で判定し、元のheaderとheader_age_secを保持します。
+header_time_status=FUTURE_UNSYNC/OLD_OR_DELAYEDはクロック問題の目印です。
+この受信時刻方式をカメラとの撮影時刻同期やNav2 TFの代わりには使いません。
+同launchの運動表示も`odom_use_received_time=true`で受信を基準にし、odom_header_age_secを報告します。
+汎用turn_guideの既定値はfalseで、従来のheader時刻検査を保持しています。
+
 ## 3. 地図ファイル
 
 `build_map`で教室の点群（PCD）から作成します。
@@ -134,8 +182,8 @@ local_costmap:
         lidar:
           topic: /utlidar/cloud
           data_type: "PointCloud2"
-          min_obstacle_height: -0.20  # costmapのglobal frame（localならodom）のz基準
-          max_obstacle_height: 0.60
+          min_obstacle_height: 0.05   # odom基準。実機の床はodomでz≈-0.05（base_link 0.315 − 床0.365）
+          max_obstacle_height: 0.90   # base_linkから約0.60m上
           marking: True
           clearing: True
           obstacle_max_range: 2.5
@@ -152,8 +200,11 @@ local_costmap:
 
 ## 5. 未決定の事項
 
-- Go2のカメラ画像をROSに流す方法、カメラの校正、取付位置（TF）
-- LiDARとカメラの`base_link`からの取付位置の実測
+- Go2のカメラ画像をROSに流す方法（SDKを別プロセスにするか、`/frontvideostream`を復号するか）、カメラの校正、取付位置（TF）
+- カメラの`base_link`からの取付位置の実測（LiDARはGo2内部の値を上に記録。物理的な実測は未実施）
+- `base_link`→`utlidar_lidar`のstatic TFと`odom`→`base_link`のTFを誰が配信するか（Go2は`/tf`を配信しない）
+- costmapの高さの値は静止時の1回分の測定から決めたもの。`odom`の原点が起動ごとに同じかは未確認
+- 右側面（y≈-0.25m、z≈-0.2m）に常に点がある。LANケーブルなのか体の一部なのかは未確認のため、`self_box`は変更していない
 - 教室点群のファイル形式（PCDか）と、床の高さ
 - 通知文の言語・文言（interaction担当）
 - 推定迂回(DETOUR_INFERRED)をどの文言で読み上げるか（観測事実は経路変更）

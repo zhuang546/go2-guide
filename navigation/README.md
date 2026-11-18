@@ -115,8 +115,9 @@ Nav2の経路はおよそ1 Hzで再計画されるため、障害物を迂回す
 - **実測運動**：`/odom`の`child_frame_id`は`base_frame`、twistはその座標系の速度とします。
   新鮮なodomがなければ、授業教材の`/sportmodestate`のposition/yaw差分を通知専用に利用します。
   どちらも得られなければ停止と推測せず`UNKNOWN`を出します。標準odom/TFを生成するものではありません。
-- **点群**：`unitree_ros2`のREADMEではLiDAR点群は`/utlidar/cloud`、frameは`utlidar_lidar`です。
-  実機で`ros2 topic list -t`を実行して確認してください。
+- **点群**：LiDAR点群は`/utlidar/cloud`、frameは`utlidar_lidar`です（2026-11-18の実機収集で確認）。
+  Go2は`/tf`を配信しないため、`base_link`→`utlidar_lidar`のstatic TFが別途必要です。
+  値と配信コマンドは[docs/navigation_interfaces.md](docs/navigation_interfaces.md)の「実機で確認した入力」にあります。
 - **地図の点群**：z軸が鉛直上向き、単位m、`DATA ascii`または`DATA binary`のPCD。
 
 ## セットアップ（Ubuntu 22.04 / ROS 2 Humble）
@@ -172,6 +173,7 @@ colcon test-result --verbose
 # 物体通知と進行方向表示（Topic名は実機に合わせる）
 ros2 launch go2_perception perception.launch.py \
   cloud_topic:=/utlidar/cloud \
+  odom_topic:=/utlidar/robot_odom \
   image_topic:=/camera/image_raw \
   camera_info_topic:=/camera/camera_info \
   plan_topic:=/plan
@@ -212,7 +214,7 @@ ros2 run go2_perception build_map ~/maps/classroom.pcd ~/maps/classroom --floor-
 | | `labels` | person, chair ほか | 通知するCOCOクラス名 |
 | | `max_rate` | 5.0 | 推論の最大回数/秒 |
 | | `cloud_timeout` | 0.5 | これより古い点群は使わない[s] |
-| | `min_z` / `max_z` | -0.20 / 0.60 | 障害物とみなす高さ（base_frame基準）[m] |
+| | `min_z` / `max_z` | -0.26 / 0.60 | 障害物とみなす高さ（base_frame基準）[m]。`min_z`は実機の床（z≈-0.365）+約0.10m |
 | | `max_range` | 5.0 | 使う点の最大水平距離[m] |
 | | `self_box` | [-0.40, 0.40, -0.20, 0.20] | 自分の体とみなすx/yの範囲[m] |
 | | `announce_distance` | 2.0 | 通知する最大距離[m] |
@@ -237,3 +239,7 @@ ros2 run go2_perception build_map ~/maps/classroom.pcd ~/maps/classroom --floor-
 
 - 純粋な計算のテストと、Humbleの実メッセージ/TFを使うノード回帰テストを`test/`に用意しています。
 - Go2実機・実際のカメラSDK通信・実センサー距離精度は未検証です。実機セッションの手順で確認してください。
+
+実機データを反映したカメラなしの検査は`bash navigation/scripts/test_go2_field.sh 60`です。
+既知のLiDAR TF・混合型点群・受信時刻の鮮度判定を使い、近接通知と結果の一括保存を行います。
+手順と未検証事項は[MANUAL.mdの次回検査](MANUAL.md#7-次回のlan接続で実際に検査する2026-11-18のデータを反映)を参照してください。
