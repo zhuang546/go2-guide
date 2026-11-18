@@ -1,0 +1,109 @@
+目的地を指示して、現在地から経路を設計しGO2を移動する
+
+最初に使う実行ファイルは navigate.py です。
+対象: GO2 EDU / ROS 2 Humble。現在保存されている地図・54区画の設定を同梱しています。
+音声認識側は目的地名を渡します。このプログラムは座標変換・経路計画・移動を受け持ちます。
+
+【まずROSなしで確認する】
+フォルダーを展開し、その中で実行します。
+  python3 navigate.py --list
+  python3 navigate.py --goal C03 --resolve-only
+  python3 navigate.py --goal D03 --offline-start 0.15 -0.75
+最後の始点はテスト用のC03の座標で、実機の現在地ではありません。
+ROSを使う通常の実行では、始点は自己位置推定から自動で取得します。
+
+【手動調整した設定を使う】
+B4102_map_editor.html の「設定を保存」でダウンロードしたJSONを指定できます。
+  python3 navigate.py --import-config /保存先/destinations.json --list
+保存場所がDownloadsでも、同梱地図と一致することを確認して取り込みます。
+元の設定はconfig/destinations_before_import.jsonへ退避します。
+この操作は移動指令を送りません。
+画面で調整しただけの未保存の変更は、実行プログラムには反映されません。
+
+【GO2側PCの事前準備】
+GO2に接続したUbuntu/ROS 2 Humble環境へ、フォルダー全体をコピーします。
+  source ~/unitree_ros2/setup.sh
+必要なROS 2機能が未導入の場合の例:
+  sudo apt install ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-pointcloud-to-laserscan python3-yaml
+
+必要なデータ:
+・同じ地図を読み込んだ/map
+・map→odom→base_linkのTF（地図上の現在位置）
+・Nav2の/compute_path_to_poseと/navigate_to_pose
+・GO2の状態: /sportmodestate
+・障害物情報: /scan（LaserScan）
+・Nav2の速度指令: /cmd_vel
+GO2の位置とLiDARを受信できていても、地図上の自己位置が未確定なら移動は開始しません。
+データの接続先が異なる場合は --state-topic、--scan-topic、--odom-topic、--cmd-topic で指定します。
+  python3 navigate.py --check
+この確認はトピック・アクションの一覧表示だけで、GO2へ移動指令は送信しません。
+センサー・自己位置推定の詳しい準備はREADME_ja.txtの手順4を参照してください。
+
+【Nav2が既に動いている場合: まず計画だけ】
+  python3 navigate.py --goal C03
+現在地からC03までの経路を設計し、/go2_nav/planned_pathへ出力します。
+RVizでPathとして表示できます。このモードでは実機は移動しません。
+
+【Nav2を新しく起動する場合】
+適切なLaserScan、/odom、センサーのTFが用意できた状態で:
+  python3 navigate.py --start-nav2 --ready-timeout 120 --goal C03
+別端末で:
+  ros2 launch nav2_bringup rviz_launch.py
+RVizの2D Pose Estimateで実機の現在位置・向きを指定し、LiDARと地図の壁が重なることを確認します。
+既にNav2がある場合、--start-nav2は重複起動を防ぐため拒否されます。
+座標の合っていない場所を出発点に設定するゼロTFや固定位置を、自動で注入する処理はありません。
+
+【準備ができたら、実機の移動】
+地図と実機の自己位置が一致し、周囲を空けてリモコンで停止できる状態で実行します。
+GO2は歩行可能な立位にしてください。アプリのナビゲーションや他の動作指令プログラムを同時に実行しないでください。
+
+C03へ一度移動して終了:
+  python3 navigate.py --live --map-verified --goal C03
+
+対話式に繰り返し目的地を入力:
+  python3 navigate.py --live --map-verified
+入力例:
+  C03
+  D03へ移動して
+  入口
+  停止
+  終了
+「入口」などは目的地設定に登録した名前だけ使えます。
+--map-verifiedは現場で座標の一致を確認したことを示す指定です。ファイルを書き換えるフラグではありません。
+実機移動時は同梱のgo2_velocity_bridge.pyを自動で起動します。
+同梱bridgeを別端末で既に起動している場合だけ --external-bridge を指定します。
+この実行窓口から起動した補助プログラムは、終了時に停止します。既存のNav2には終了指令を送りません。
+補助プログラムの出力記録はlogsフォルダーへ保存します。
+
+地図上の座標で目的地を指定する場合（表示画像のピクセル座標ではありません）:
+  python3 navigate.py --live --map-verified --xy 0.85 -0.85 --yaw-deg 0
+これは現在のD03付近の例です。最新の編集済み座標に合わせて変更してください。
+
+【音声認識プログラムから渡す】
+対話モードのnavigate.pyを起動したまま、担当①のプログラムから送信します。
+トピック: /go2_nav/destination
+型: std_msgs/msg/String
+dataの例:
+  C03
+  入口へ移動して
+  {"destination":"C03","request_id":"voice-001"}
+  {"x":0.85,"y":-0.85,"yaw":0,"request_id":"voice-002"}
+数値座標の単位はm、yawはrad、座標系はmapです。
+未登録の目的地、否定文、範囲外、障害物や未知領域上の座標は拒否します。
+
+【停止と動作の確認】
+対話モードでは「停止」で取消、「終了」で停止して終了します。Ctrl+Cでも取消・停止を試みます。
+別プログラムからの取消:
+  ros2 topic pub --once /go2_nav/cancel std_msgs/msg/Bool '{data: true}'
+状態を見る:
+  ros2 topic echo /go2_nav/status
+移動中の新しい目的地は予約せず拒否します。目的地を変える場合は一度取消し、停止確認後に再指示します。
+現在地・地図の一致、LiDAR、GO2状態、指令変換の準備を確認してから移動します。
+通信情報や速度指令が途切れた場合は停止し、取消を確認できない場合は新たな指示を受け付けません。
+上限は前後0.2m/s、旋回0.4rad/sです。ソフトウェア停止はリモコン等の非常停止を代替しません。
+
+【現在の検証範囲】
+46件のテストで、座標変換・静的経路・設定取込み・移動開始/取消・到着位置確認・更新停止などを確認しました。
+ROS 2のアクション応答には模擬インターフェースを使用しています。
+実際のROS 2通信、自己位置推定、GO2実機走行は未検証です。
+GO2アプリの独自プロトコルを呼び出す方式ではなく、Nav2を介して移動するプログラムです。
