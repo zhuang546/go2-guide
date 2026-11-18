@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1416" height="1248" viewBox="0 0 1416 1248" role="img" aria-labelledby="title description">
+  <title id="title">Go2 等待行人通过并恢复通行</title>
+  <desc id="description">左图中，行人沿第二、三张桌子之间的过道从左向右移动，Go2 和使用者在第三张桌子右侧等待。右图中，行人已到达过道最右侧，Go2 和使用者沿蓝色路线继续前往地点A。</desc>
+
+  <defs>
+    <g id="classroom">
+      <rect x="64" y="44" width="580" height="1160" fill="#f8fafb"/>
+      <g fill="#e4d8c5" stroke="#a99a83" stroke-width="2">
+        <path d="M64 284H388Q394 284 394 290V388Q394 394 388 394H64Z"/>
+        <path d="M644 474H320Q314 474 314 480V578Q314 584 320 584H644Z"/>
+        <path d="M64 664H388Q394 664 394 670V768Q394 774 388 774H64Z"/>
+        <path d="M644 854H320Q314 854 314 860V958Q314 964 320 964H644Z"/>
+      </g>
+      <g fill="none" stroke="#687580" stroke-width="2.5">
+        <path d="M576 76H644M576 76A68 68 0 0 0 644 144"/>
+        <path d="M576 1172H644M576 1172A68 68 0 0 1 644 1104"/>
+      </g>
+      <path d="M644 76V44H64V1204H644V1172M644 144V1104" fill="none" stroke="#303f4c" stroke-width="8" stroke-linecap="square" stroke-linejoin="round"/>
+    </g>
+
+    <path id="route-to-wait" d="M264 1090V862C264 806 444 822 444 766V705"/>
+    <path id="route-after-wait" d="M444 705V672C444 616 264 632 264 576V482C264 426 444 442 444 386V158"/>
+    <path id="arrow" d="M11 0L-9 -11V11Z"/>
+    <g id="approach-arrows" fill="#1768b5">
+      <use href="#arrow" transform="translate(264 993) rotate(-90)"/>
+      <use href="#arrow" transform="translate(354 814) rotate(-13)"/>
+    </g>
+    <g id="waypoints" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">
+      <circle cx="264" cy="1090" r="10" fill="#fff" stroke="#1768b5" stroke-width="5"/>
+      <circle cx="444" cy="158" r="22" fill="#1768b5" stroke="#fff" stroke-width="3"/>
+      <circle cx="264" cy="158" r="21" fill="#fff" stroke="#687580" stroke-width="2.5"/>
+      <text x="444" y="166" fill="#fff" font-size="23">A</text>
+      <text x="264" y="166" fill="#303f4c" font-size="23">B</text>
+    </g>
+
+    <g id="go2">
+      <rect x="-22" y="-24" width="44" height="48" rx="11" fill="#fff" stroke="#1768b5" stroke-width="3"/>
+      <path d="M-7-10L-14-13M7-10L14-13M-7 9L-14 13M7 9L14 13" fill="none" stroke="#154e85" stroke-width="5" stroke-linecap="round"/>
+      <rect x="-8" y="-15" width="16" height="30" rx="5" fill="#1768b5"/>
+      <path d="M-3-9H3" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+    <g id="person" fill="currentColor">
+      <circle r="18" fill="#fff" stroke="currentColor" stroke-width="3"/>
+      <circle cy="-6" r="4"/>
+      <path d="M-8 9V6a8 8 0 0 1 16 0v3Z"/>
+    </g>
+  </defs>
+
+  <rect width="1416" height="1248" fill="#fff"/>
+  <path d="M708 44V1204" stroke="#d9e0e6" stroke-width="2"/>
+
+  <g aria-label="等待行人通过">
+    <use href="#classroom"/>
+    <use href="#route-to-wait" fill="none" stroke="#1768b5" stroke-width="6" stroke-linecap="round"/>
+    <use href="#route-after-wait" fill="none" stroke="#7c8a97" stroke-width="5" stroke-dasharray="10 8"/>
+    <use href="#approach-arrows"/>
+    <use href="#waypoints"/>
+
+    <path d="M112 624H600" fill="none" stroke="#a95613" stroke-width="5" stroke-dasharray="12 9"/>
+    <use href="#arrow" transform="translate(600 624)" fill="#a95613"/>
+    <use href="#person" transform="translate(354 624)" color="#a95613"/>
+    <use href="#person" transform="translate(444 757)" color="#1768b5"/>
+    <use href="#go2" transform="translate(444 705)"/>
+    <path d="M480 697V713M489 697V713" stroke="#154e85" stroke-width="4" stroke-linecap="round"/>
+  </g>
+
+  <g transform="translate(708 0)" aria-label="恢复通行">
+    <use href="#classroom"/>
+    <g fill="none" stroke="#1768b5" stroke-width="6" stroke-linecap="round">
+      <use href="#route-to-wait"/>
+      <use href="#route-after-wait"/>
+    </g>
+    <use href="#approach-arrows"/>
+    <g fill="#1768b5">
+      <use href="#arrow" transform="translate(264 536) rotate(-90)"/>
+      <use href="#arrow" transform="translate(354 434) rotate(-13)"/>
+      <use href="#arrow" transform="translate(444 290) rotate(-90)"/>
+    </g>
+    <use href="#waypoints"/>
+
+    <use href="#person" transform="translate(600 624)" color="#a95613"/>
+    <use href="#person" transform="translate(337 619)" color="#1768b5"/>
+    <use href="#go2" transform="translate(292 605) rotate(-67)"/>
+  </g>
+</svg>
