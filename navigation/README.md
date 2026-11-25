@@ -15,6 +15,9 @@
 ビルドから実行までのコマンドを順番にまとめたものは[MANUAL.md](MANUAL.md)、テストの詳細は[TESTING.md](TESTING.md)を参照してください。
 Go2 EDUのカメラ接続、実機データ収集、距離精度評価、走行状態の確認手順は
 [MANUAL.md](MANUAL.md)にまとめています。
+目的地入力とLiDAR近接・方向通知を同時に試す入口は
+`bash navigation/scripts/test_go2_navigation.sh --goal C03`です（既定は経路計画のみ）。
+必要なNav2・TF・Scanと実機移動の手順は、MANUAL.mdの「目的地・障害物通知の統合実機テスト」を参照してください。
 `bash navigation/scripts/collect_go2_session.sh`でTopic/設定/画像/点群/bagを自動収集できます。
 
 ## 全体の流れ
