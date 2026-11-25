@@ -1,6 +1,6 @@
 ---
 name: start-task
-description: In the Go2 Guide repository, create a task branch on request, automatically switch from main to a task branch before editing paths that the repository's .gitignore does not exclude, and silently check the current branch before running git commit or git push.
+description: In the Go2 Guide repository, create a task branch on request, automatically switch from main to a task branch before editing paths that the repository's .gitignore does not exclude, and silently check the current branch before committing or pushing commits.
 ---
 
 # Start a Task and Check the Branch
@@ -16,6 +16,6 @@ By default, run `git fetch origin` first. Once it succeeds, create and switch to
 
 ## Before Committing or Pushing
 
-Silently check the current branch before running `git commit` or `git push`. On `main`, suggest creating a task branch first and wait for the user to decide before continuing. On the first push of a task branch, use `git push -u origin <branch-name>` to link it to the remote branch of the same name.
+Silently check the current branch before committing or pushing commits. On `main`, suggest creating a task branch first and wait for the user to decide before continuing. On the first push of a task branch, use `git push -u origin <branch-name>` to link it to the remote branch of the same name. For SHA-guarded remote branch deletion after a PR merges, follow [review-pr](../review-pr/SKILL.md).
 
-When preparing to edit files, commit, or push, proceed with the requested task if already on a branch other than `main`. Keep the branch check silent. The branch name can differ from the current task's focus.
+When preparing to edit files, commit, or push commits, proceed with the requested task if already on a branch other than `main`. Keep the branch check silent. The branch name can differ from the current task's focus.
