@@ -1,183 +1,115 @@
 # 开发与贡献指南
 
-本文档规定了 Go2 Guide Dog 项目的基本开发规范，以及使用 GitHub 进行团队协作的流程。
+本指南介绍 Go2 Guide Dog 项目的开发规范，以及如何使用 Codex Skill 进行团队协作。
 
-本项目是 Physical AI 课程的小组开发项目。在初期阶段，各功能模块将分别开发和测试，之后再逐步进行系统集成。
+本项目是 Physical AI 课程的小组开发项目。开发初期，各功能独立实现和验证，之后再进行系统集成。
 
 ## 1. 项目结构
 
-初步的仓库目录结构如下：
+仓库主要规划如下。
 
 ```text
-go2-guide-dog/
-├── navigation/       # 路线规划、障碍物检测与避障
-├── interaction/      # 语音识别、自然语言交互与语音合成
-├── integration/      # 系统集成
-├── docs/             # 技术文档与模块接口说明
-├── README.md         # 项目介绍
-├── CONTRIBUTING.md   # 开发指南
+go2-guide/
+├── .agents/skills/   # Codex 开发用 Skill
+├── navigation/       # 路径规划、障碍物检测与避障
+├── interaction/      # 语音识别、对话与语音合成
+├── integration/      # 模块集成
+├── docs/             # 开发指南、技术文档与接口说明
+├── README.md         # 项目概览
 └── .gitignore
 ```
 
-- 各小组主要在自己负责的目录中进行开发。
-- 各模块内部的目录结构可以根据开发进度灵活调整。
-- 如果修改涉及多个模块，应提前与相关组员沟通。
+- 各小组在各自负责的目录中开发。
+- 目录的内部结构可以随开发进度调整。
+- 涉及多个模块的改动，请提前与团队商量。
 
 ## 2. 开发环境
 
-推荐采用以下开发环境：
+项目的基础开发环境如下。
 
-- **编程语言：** Python
-- **操作系统：** Ubuntu 22.04（也可以使用 WSL2）
-- **机器人：** Unitree Go2
-- **ROS：** ROS2 Humble（按模块需求使用）
-- **Python 环境管理：** 推荐 `uv`
-- **版本控制：** Git / GitHub
+- **编程语言**为 Python。
+- **操作系统**为 Ubuntu 22.04，也可使用 WSL2。
+- **机器人**为 Unitree Go2。
+- **ROS** 使用 ROS2 Humble，按模块需求启用。
+- **Python 环境管理**推荐使用 `uv`。
+- **版本控制**使用 Git 和 GitHub。
 
-不同模块可能需要不同的依赖库和运行环境。在开发初期，不要求所有模块使用完全一致的环境。
+开发初期，各模块可以使用各自需要的库和运行环境。请在 README 或相关文档中说明各模块的运行方法和依赖。
 
-但各模块应在 README 或相关文档中说明依赖关系和运行方法。
+## 3. 使用 Codex Skill 协作
 
-## 3. GitHub 协作流程
+在 Codex 中打开这个仓库，按下面的示例提供 Skill 名称和请求内容。请事先配置好 Git 和 GitHub CLI（`gh`），并使用自己的 GitHub 账号完成认证。
 
-### 3.1 分支管理
+功能开发和修复都在任务分支上进行，通过 Pull Request（PR）合入 `main`。
 
-`main` 分支用于保存稳定版本。新功能开发和问题修复应在独立分支中进行。
+### 3.1 开始任务
 
-分支命名示例：
-
-- `feat/speech-recognition`
-- `feat/obstacle-detection`
-- `fix/navigation-error`
-- `docs/update-readme`
-
-原则上不要直接向 `main` 分支提交代码。
-
-### 3.2 基本开发流程
-
-**Step 1：更新本地 main 分支**
-
-```bash
-git switch main
-git pull origin main
-```
-
-**Step 2：创建功能分支**
-
-```bash
-git switch -c feat/your-feature
-```
-
-**Step 3：修改代码并提交**
-
-```bash
-git add .
-git commit -m "feat: add speech recognition"
-```
-
-**Step 4：推送到 GitHub**
-
-```bash
-git push -u origin feat/your-feature
-```
-
-**Step 5：创建 Pull Request（PR）**
-
-在 GitHub 上创建 PR，简要说明修改内容以及测试结果。
-
-**Step 6：代码检查与合并**
-
-原则上由另一位组员检查修改内容，确认后合并到 `main` 分支。
-
-合并完成后，可以删除不再需要的功能分支。
-
-### 3.3 Commit 信息规范
-
-使用简短、清晰的英语描述提交内容。
-
-推荐格式：
+需要创建任务分支时，请调用 [start-task](../../.agents/skills/start-task/SKILL.md)。之后可在同一个会话中让 Codex 实现改动。
 
 ```text
-<type>: <description>
+$start-task 请为语音确认目的地功能创建一个任务分支。
 ```
 
-常用类型：
+### 3.2 创建或更新 PR
 
-| Type | 含义 |
-|---|---|
-| `feat` | 新增功能 |
-| `fix` | 修复 Bug |
-| `docs` | 修改文档 |
-| `refactor` | 重构或整理代码 |
-| `test` | 添加或修改测试 |
-| `chore` | 开发环境或维护相关修改 |
-
-示例：
+改动准备好后，通常用一条消息请 Codex 开 PR、审查，并在审查通过后合并。
 
 ```text
-feat: add voice command parser
-fix: resolve microphone input error
-docs: update installation guide
+请用 $open-pr 为这次改动创建一个目标分支为 main 的 PR，再用 $review-pr 审查。审查通过后合并。
 ```
 
-## 4. Issues 与 Pull Requests
+只需创建或更新 PR 时，在同一个会话中调用 [open-pr](../../.agents/skills/open-pr/SKILL.md)。
 
-### GitHub Issues
+```text
+$open-pr 请为这次改动创建一个目标分支为 main 的 PR。
+```
 
-根据需要使用 GitHub Issues 管理开发任务和 Bug。
+Codex 会返回 PR 编号和链接。如果 Codex 询问要包含哪些改动，请说明这次 PR 的范围。
 
-每个 Issue 尽量包含：
+### 3.3 审查并合并 PR
 
-- 任务目标
-- 负责人
-- 完成条件
+把 PR 编号或链接交给 [review-pr](../../.agents/skills/review-pr/SKILL.md)。在请求中说明是只审查，还是审查通过后合并。
 
-### Pull Requests
+```text
+$review-pr 请审查 #12。
+$review-pr 请审查 #12，通过后合并。
+```
 
-创建 PR 时，应简要说明：
+如果审查发现问题，根据反馈决定如何处理。修正后，在同一个分支上用 `$open-pr` 更新 PR，再用同一个编号请求复审。
 
-- 修改了什么
-- 如何运行或测试
-- 已确认的功能
-- 尚未解决的问题（如有）
+## 4. 代码与文档
 
-开发初期不强制要求复杂的审核流程或自动化测试。
+- Python 代码遵循 PEP 8 规范。
+- 函数名、变量名和文件名使用清晰的英语。
+- 对复杂逻辑按需添加注释。
+- 尽可能让各模块能够独立验证。
+- 新增库时，更新依赖定义文件。
+- 修改模块间的输入输出接口时，请与相关组员商量，并在 `docs/` 中记录。
+- 提交信息使用能概括改动的简洁英语。推荐格式为 `<type>: <description>`，按用途使用 `feat`、`fix`、`docs`、`refactor`、`test`、`chore` 等类型。
 
-## 5. 代码与文档规范
-
-- Python 代码尽量遵循 PEP 8 规范。
-- 文件名、函数名、变量名使用清晰的英语。
-- 对不容易理解的代码逻辑添加必要注释。
-- 尽可能保证各模块能够独立运行和测试。
-- 新增依赖库时，及时更新相关依赖配置文件。
-- 修改模块间的输入输出接口时，应与相关组员沟通，并在 `docs/` 中记录。
-
-原则上不要向 GitHub 提交以下文件：
+原则上，请勿将以下文件提交到 GitHub：
 
 - Python 虚拟环境（`.venv/`）
 - 缓存文件（`__pycache__/`）
-- API Key、密码等敏感信息（`.env` 等）
-- 大型模型权重和临时数据文件
+- API 密钥和密码（例如保存在 `.env` 中）
+- 大型模型权重和临时数据
 
-## 6. 机器人测试与安全
+## 5. 机器人测试与安全
 
-使用 Go2 实机进行测试时，必须优先考虑安全问题。
+使用 Go2 实机时，请优先考虑安全。
 
-- 初期测试应在周围环境安全、可控的场所进行。
-- 运行运动控制代码前，必须确认机器人的停止方法。
-- 对未经验证的运动控制或导航代码，应特别谨慎。
-- 涉及机器人控制的重要修改，应及时通知其他组员。
-- 本项目仅为教学用途的原型系统，不得作为视障人士实际独立出行的辅助设备。
+- 在确保周围环境安全的条件下进行初期测试。
+- 在移动机器人之前，确认如何让它停下来。
+- 在实机上运行尚未验证的运动或导航代码时，请格外谨慎。
+- 在团队内共享机器人控制方面的重要变更。
+- 本项目是教学用原型，禁止用于辅助视障人士实际独立出行。
 
-## 7. 团队沟通
+## 6. 团队沟通
 
-- **Microsoft Teams：** 日常交流、技术讨论与进度共享
-- **GitHub Issues：** 开发任务与 Bug 管理
-- **GitHub Pull Requests：** 代码审核与合并
-- **GitHub Docs / README：** 技术文档与运行方法记录
+一起工作时，当面商量。线上联络和讨论使用 Slack，并在那里共享任务、Bug、进度和审查结果。
 
-遇到问题或需要修改其他模块时，请尽早与相关组员沟通。
+涉及其他模块的改动或问题，请尽早共享。需要日后查阅的技术信息和运行方法，记录在仓库的 `docs/` 或 README 中。
 
 ---
 
-本指南是项目初期的基本规范，之后可以根据实际开发情况，通过小组讨论进行调整和更新。
+本指南适用于开发初期，之后将根据进度由团队讨论更新。
