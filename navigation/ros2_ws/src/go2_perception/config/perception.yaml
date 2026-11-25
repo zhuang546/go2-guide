@@ -1,0 +1,38 @@
+# 実測前の例示値。Go2実機の寸法・センサー取付位置に合わせて変更する。
+# 長さはm、角度は度、時間は秒。高さ(z)はbase_frame基準。
+/**/object_detector:
+  ros__parameters:
+    base_frame: base_link
+    model: yolo11n.pt
+    confidence: 0.5
+    labels: ["person", "chair", "couch", "bench", "dining table",
+             "potted plant", "backpack", "suitcase", "bicycle"]
+    max_rate: 5.0            # YOLO推論の最大回数/秒
+    cloud_timeout: 0.5       # これより古い点群は距離計算に使わない
+    sync_slop: 0.1          # 画像と点群のheader時刻の許容差[s]
+    image_is_rectified: false  # rawはK/Dで補正。補正済み画像ではtrueにしてP/Rを使う
+    min_z: -0.26             # 実機(2026-11-18、静止・起立)の床はbase_link基準z≈-0.365。床から約0.1m未満を床として除く
+    max_z: 0.60
+    max_range: 5.0
+    self_box: [-0.40, 0.40, -0.20, 0.20]   # 自分の体とみなす範囲 x_min, x_max, y_min, y_max
+    announce_distance: 2.0   # これより近い物体だけを通知する
+    front_angle_deg: 35.0    # 正面から左右この角度以内の物体だけを通知する
+    cooldown: 10.0           # 同じラベルを再通知するまでの秒数
+
+/**/turn_guide:
+  ros__parameters:
+    sport_state_topic: /sportmodestate
+    sport_request_topic: /api/sport/request
+    base_frame: base_link
+    lookahead: 1.5           # 経路上で何m先を見て向きを決めるか
+    turn_angle_deg: 30.0     # これを超えるずれを左折・右折とする
+    arrive_distance: 0.5     # 残りの経路がこれ以下ならARRIVING
+    rate: 5.0
+    path_timeout: 3.0
+    navigation_timeout: 3.0
+    motion_timeout: 0.5
+    tf_timeout: 0.5
+    linear_threshold: 0.03  # 実測速度の停止しきい値[m/s]
+    angular_threshold: 0.1  # 回転のしきい値[rad/s]
+    detour_threshold: 0.3   # 旧経路からのずれ[m]。costmapの根拠も必要
+    recovery_nodes: ["Spin", "BackUp", "Wait"]

@@ -19,3 +19,16 @@ __pycache__/
 # Temporary data
 tmp/
 *.tmp
+
+# ROS workspace outputs and local artifacts
+**/build/
+**/install/
+**/log/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.DS_Store
+bags/
+
+# Local Korean originals (all directories)
+kor_*

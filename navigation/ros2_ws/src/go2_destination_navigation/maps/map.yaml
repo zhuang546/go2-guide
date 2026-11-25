@@ -1,0 +1,11 @@
+# PROVISIONAL: confirm map.txt units, origin convention, and image polarity.
+# Interpreted map.txt as: width height; resolution [m/cell]; origin x y [m]; yaw [rad].
+# Thresholds and negate are proposed settings, not recovered source metadata.
+# Verify alignment with live LiDAR in RViz before navigating.
+image: map.pgm
+mode: trinary
+resolution: 0.1
+origin: [-7.1, -8.2, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

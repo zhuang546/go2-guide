@@ -1,0 +1,6 @@
+# ros2 bag record --qos-profile-overrides-path用。既に配信済みのstatic TFも取得する。
+/tf_static:
+  reliability: reliable
+  durability: transient_local
+  history: keep_last
+  depth: 100

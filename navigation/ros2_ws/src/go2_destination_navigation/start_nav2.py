@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Start Humble's installed Nav2 with this map and conservative Go2 parameters."""
+import argparse
+import json
+import os
+from pathlib import Path
+import tempfile
+
+
+def configure(params, scan_topic, odom_topic, radius, resolution=.1):
+    # Keep installed BT plugin lists and Humble-specific defaults instead of guessing them.
+    amcl = params['amcl']['ros__parameters']
+    amcl.update(use_sim_time=False, base_frame_id='base_link', odom_frame_id='odom', global_frame_id='map',
+                scan_topic=scan_topic, update_min_d=.05, update_min_a=.05, set_initial_pose=False)
+    navigator = params['bt_navigator']['ros__parameters']
+    navigator.update(use_sim_time=False, global_frame='map', robot_base_frame='base_link', odom_topic=odom_topic)
+    controller = params['controller_server']['ros__parameters']
+    controller.update(use_sim_time=False, controller_frequency=10.0, odom_topic=odom_topic,
+                      min_x_velocity_threshold=.001, min_y_velocity_threshold=.001)
+    controller['progress_checker'].update(required_movement_radius=.1, movement_time_allowance=15.0)
+    for name in controller['goal_checker_plugins']:
+        controller[name].update(xy_goal_tolerance=.15, yaw_goal_tolerance=.2)
+    dwb = controller['FollowPath']
+    dwb.update(min_vel_x=0.0, max_vel_x=.2, max_vel_y=0.0, min_vel_y=0.0, max_speed_xy=.2,
+               max_vel_theta=.4, acc_lim_x=.3, decel_lim_x=-.3, acc_lim_y=0.0, decel_lim_y=0.0,
+               acc_lim_theta=.5, decel_lim_theta=-.5, trans_stopped_velocity=.03)
+    for key in ('local_costmap', 'global_costmap'):
+        costmap = params[key][key]['ros__parameters']
+        costmap.update(use_sim_time=False, robot_base_frame='base_link', robot_radius=radius,
+                       resolution=resolution, track_unknown_space=True)
+        costmap.pop('footprint', None)
+        if 'inflation_layer' in costmap:
+            costmap['inflation_layer'].update(inflation_radius=max(radius + .2, .55), cost_scaling_factor=3.0)
+        # Both maps use live LaserScan data for obstacle marking and clearing.
+        costmap['obstacle_layer'] = dict(plugin='nav2_costmap_2d::ObstacleLayer', enabled=True,
+            observation_sources='scan', scan=dict(topic=scan_topic, data_type='LaserScan',
+                marking=True, clearing=True, obstacle_max_range=8.0, raytrace_max_range=10.0,
+                obstacle_min_range=.1, raytrace_min_range=.1, inf_is_valid=True))
+        costmap['plugins'] = (['static_layer'] if key == 'global_costmap' else []) + ['obstacle_layer', 'inflation_layer']
+    planner = params['planner_server']['ros__parameters']
+    for name in planner['planner_plugins']:
+        planner[name]['allow_unknown'] = False
+    smoother = params['velocity_smoother']['ros__parameters']
+    smoother.update(max_velocity=[.2, 0.0, .4], min_velocity=[0.0, 0.0, -.4],
+                    max_accel=[.3, 0.0, .5], max_decel=[-.3, 0.0, -.5], velocity_timeout=.3,
+                    odom_topic=odom_topic, feedback='OPEN_LOOP')
+    behaviors = params['behavior_server']['ros__parameters']
+    behaviors.update(robot_base_frame='base_link', max_rotational_vel=.4, min_rotational_vel=.1)
+    # Disable default backing-up recovery: this configuration has no reverse velocity.
+    # The supplied BT uses clear-costmap + wait instead of backup/spin recovery.
+    for node in params.values():
+        if isinstance(node, dict) and isinstance(node.get('ros__parameters'), dict):
+            node['ros__parameters']['use_sim_time'] = False
+    return params
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--scan-topic', default='/scan')
+    parser.add_argument('--odom-topic', default='/odom')
+    parser.add_argument('--config', default=str(Path(__file__).parent / 'config' / 'destinations.json'))
+    parser.add_argument('--print-only', action='store_true')
+    args = parser.parse_args()
+    import yaml
+    from ament_index_python.packages import get_package_share_directory
+    root = Path(__file__).resolve().parent
+    config_path = Path(args.config).resolve()
+    config = json.loads(config_path.read_text(encoding='utf8'))
+    installed = Path(get_package_share_directory('nav2_bringup')) / 'params' / 'nav2_params.yaml'
+    params = configure(yaml.safe_load(installed.read_text()), args.scan_topic, args.odom_topic,
+                       float(config['robot_radius_plus_margin']), float(config['map']['resolution']))
+    params['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml'] = str(root / 'config' / 'navigate.xml')
+    if args.print_only:
+        print(yaml.safe_dump(params, allow_unicode=True))
+        return
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.yaml', delete=False, encoding='utf8') as stream:
+        yaml.safe_dump(params, stream, allow_unicode=True)
+        runtime = stream.name
+    metadata = config['map']
+    map_data = dict(image=str((config_path.parent / metadata['image']).resolve()), mode='trinary',
+                    resolution=metadata['resolution'], origin=metadata['origin'], negate=metadata.get('negate', 0),
+                    free_thresh=metadata['free_thresh'], occupied_thresh=metadata['occupied_thresh'])
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.yaml', delete=False, encoding='utf8') as stream:
+        yaml.safe_dump(map_data, stream)
+        runtime_map = stream.name
+    command = ['ros2', 'launch', 'nav2_bringup', 'bringup_launch.py', 'use_sim_time:=false',
+               'use_composition:=False', 'autostart:=true', 'map:=' + runtime_map, 'params_file:=' + runtime]
+    print('Starting Nav2 with map:', map_data['image'], flush=True)
+    os.execvp(command[0], command)
+
+
+if __name__ == '__main__':
+    main()

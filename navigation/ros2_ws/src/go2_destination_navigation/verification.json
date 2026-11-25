@@ -1,0 +1,39 @@
+{
+  "local_tests_passed": 46,
+  "ros_action_tests": "mocked ROS interfaces, not a running ROS 2 system",
+  "browser_checks": [
+    "54 destination buttons selectable",
+    "updated goal D03 coordinates match runtime",
+    "editor initializes at display 2deg/grid 2.4deg/cell 0.8m"
+  ],
+  "ROS2_runtime_verified": false,
+  "robot_motion_verified": false,
+  "backend": "Nav2; not the proprietary GO2 app navigation protocol",
+  "grid_rotation_ccw_degrees": 2.4,
+  "display_rotation_clockwise_degrees": 2,
+  "destination_count": 54,
+  "manual_editor_tests_passed": 9,
+  "manual_editor_browser_checks": [
+    "rotation",
+    "translation",
+    "cell size",
+    "grid dragging",
+    "JSON import/export",
+    "CSV export",
+    "PNG export",
+    "invalid input rejection",
+    "375px viewport"
+  ],
+  "entrypoint": "navigate.py",
+  "navigation_checks": [
+    "offline planning on current map",
+    "editor config import and wrong map rejection",
+    "mocked single-goal plan and live launcher loops",
+    "live bridge readiness requirement",
+    "direct XY and registered names",
+    "arrival position validation"
+  ],
+  "grid_cell_size_m": 0.8,
+  "updated_config_source": "Downloads/destinations.json",
+  "updated_config_matches_source": true
+}
