@@ -1,12 +1,32 @@
+AGENTS.md
+
+# Python environment and caches
+.venv/
+__pycache__/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Model weights
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+
+# Temporary data
+tmp/
+*.tmp
+
+# ROS workspace outputs and local artifacts
 **/build/
 **/install/
 **/log/
-**/__pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
-.venv/
-.env
 .DS_Store
 bags/
 

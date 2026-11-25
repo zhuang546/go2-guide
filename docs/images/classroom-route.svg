@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="708" height="1248" viewBox="0 0 708 1248" role="img" aria-labelledby="title description">
+  <title id="title">教室内前往地点A的路线俯视图</title>
+  <desc id="description">四张大桌子交错靠在教室左右墙边，右墙有两扇门。蓝色路线从教室下端的起点出发，沿桌子之间的S形过道通往上端的地点A。地点B也标在上端。</desc>
+
+  <rect width="708" height="1248" fill="#fff"/>
+  <rect x="64" y="44" width="580" height="1160" fill="#f8fafb"/>
+
+  <g fill="#e4d8c5" stroke="#a99a83" stroke-width="2">
+    <path d="M64 284H388Q394 284 394 290V388Q394 394 388 394H64Z"/>
+    <path d="M644 474H320Q314 474 314 480V578Q314 584 320 584H644Z"/>
+    <path d="M64 664H388Q394 664 394 670V768Q394 774 388 774H64Z"/>
+    <path d="M644 854H320Q314 854 314 860V958Q314 964 320 964H644Z"/>
+  </g>
+
+  <g fill="none" stroke="#687580" stroke-width="2.5">
+    <path d="M576 76H644M576 76A68 68 0 0 0 644 144"/>
+    <path d="M576 1172H644M576 1172A68 68 0 0 1 644 1104"/>
+  </g>
+  <path d="M644 76V44H64V1204H644V1172M644 144V1104" fill="none" stroke="#303f4c" stroke-width="8" stroke-linecap="square" stroke-linejoin="round"/>
+
+  <path d="M264 1090V862C264 806 444 822 444 766V672C444 616 264 632 264 576V482C264 426 444 442 444 386V158" fill="none" stroke="#1768b5" stroke-width="6" stroke-linecap="round"/>
+  <g fill="#1768b5">
+    <path d="M264 982L253 1001H275Z"/>
+    <path d="M10 0L-9 -11V11Z" transform="translate(354 814) rotate(-13)"/>
+    <path d="M10 0L-9 -11V11Z" transform="translate(354 624) rotate(193)"/>
+    <path d="M10 0L-9 -11V11Z" transform="translate(354 434) rotate(-13)"/>
+    <path d="M444 279L433 298H455Z"/>
+  </g>
+
+  <circle cx="264" cy="1090" r="10" fill="#fff" stroke="#1768b5" stroke-width="5"/>
+  <circle cx="444" cy="158" r="22" fill="#1768b5" stroke="#fff" stroke-width="3"/>
+  <circle cx="264" cy="158" r="21" fill="#fff" stroke="#687580" stroke-width="2.5"/>
+  <g font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">
+    <text x="444" y="166" fill="#fff" font-size="23">A</text>
+    <text x="264" y="166" fill="#303f4c" font-size="23">B</text>
+  </g>
+</svg>
