@@ -1,0 +1,7 @@
+# Verified hardware path uses this third-party WebRTC driver.
+unitree-webrtc-connect
+python-dotenv
+numpy
+requests
+av
+aioice

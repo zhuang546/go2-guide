@@ -1,0 +1,13 @@
+# Secrets and machine-specific environments
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local audio recordings and generated speech
+*.wav
+*.mp3
+*.ogg
