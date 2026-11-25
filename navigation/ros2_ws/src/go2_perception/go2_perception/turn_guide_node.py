@@ -1,7 +1,7 @@
 """Nav2 Action・経路・実測Odometryを受動観測し、方向と走行状態を通知する。"""
 
 import json
-from math import radians
+from math import isfinite, radians
 
 from action_msgs.msg import GoalStatusArray
 from geometry_msgs.msg import Twist
@@ -103,8 +103,9 @@ class TurnGuide(Node):
 
     def _on_feedback(self, message):
         f = message.feedback
+        distance = float(f.distance_remaining)
         self._nav.on_feedback(bytes(message.goal_id.uuid).hex(), {
-            "distance_remaining_m": float(f.distance_remaining),
+            "distance_remaining_m": distance if isfinite(distance) else None,
             "number_of_recoveries": int(f.number_of_recoveries),
         }, self._now())
 
@@ -151,6 +152,10 @@ class TurnGuide(Node):
     def _on_path(self, message):
         now = self._now()
         if self._nav.state(now, self._nav_timeout) != "EXECUTING":
+            return
+        stamp = message.header.stamp
+        # 同じROS clockで、現在のgoal受理より前に生成された経路は再利用しない。
+        if (stamp.sec, stamp.nanosec) < self._nav.goal_stamp:
             return
         if not message.poses:
             self._clear_path()
@@ -214,9 +219,11 @@ class TurnGuide(Node):
                     and 0 <= now - self._odom_time <= self._sensor_timeout
                     and self._odom.child_frame_id == self._base_frame):
                 t = self._odom.twist.twist
-                velocity = [t.linear.x, t.linear.y, t.angular.z]
-                motion = classify_motion(*velocity, self._linear_threshold, self._angular_threshold)
-                motion_source = "odom"
+                measured = [t.linear.x, t.linear.y, t.angular.z]
+                if all(isfinite(v) for v in measured):
+                    velocity = measured
+                    motion = classify_motion(*velocity, self._linear_threshold, self._angular_threshold)
+                    motion_source = "odom"
         if (motion == "UNKNOWN" and self._sport.velocity is not None
                 and 0 <= now - self._sport.updated <= self._sensor_timeout):
             velocity = list(self._sport.velocity)
@@ -246,9 +253,10 @@ class TurnGuide(Node):
             "behavior": sorted(self._behaviors) if nav == "EXECUTING" else [],
             "avoidance": "DETOUR_INFERRED" if nav == "EXECUTING" and now < self._detour_until else "UNKNOWN",
             "avoidance_evidence": "changed_path_and_blocked_previous_route" if now < self._detour_until else None,
-            "route_change_m": round(self._route_change, 3), "feedback": self._nav.feedback,
+            "route_change_m": round(self._route_change, 3) if isfinite(self._route_change) else None,
+            "feedback": self._nav.feedback,
         }
-        self._status_pub.publish(String(data=json.dumps(report)))
+        self._status_pub.publish(String(data=json.dumps(report, allow_nan=False)))
 
 
 def main(args=None):

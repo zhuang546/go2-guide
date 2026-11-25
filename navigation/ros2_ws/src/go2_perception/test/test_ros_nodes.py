@@ -78,6 +78,93 @@ def test_cancel_finish_preempt_clear_paths_and_ignore_late_plan(guide):
     assert guide._path is None
 
 
+def test_preempted_goal_rejects_delayed_paths(guide):
+    second = guide.get_clock().now().to_msg().sec
+    guide._now = lambda: second + 0.5
+    guide._last_time = guide._now()
+    guide._pose = lambda frame: (0., 0., 0.)
+    old = Path()
+    old.header.frame_id = "map"
+    old.header.stamp.sec, old.header.stamp.nanosec = second, 200_000_000
+    for y in (0., 1., 2.):
+        pose = PoseStamped()
+        pose.pose.position.y = y
+        old.poses.append(pose)
+    for goal, nanosec in ((1, 100_000_000), (2, 300_000_000)):
+        entry = GoalStatus()
+        entry.goal_info.goal_id.uuid = [goal] * 16
+        entry.goal_info.stamp.sec, entry.goal_info.stamp.nanosec = second, nanosec
+        entry.status = GoalStatus.STATUS_EXECUTING
+        guide._on_status(GoalStatusArray(status_list=[entry]))
+        if goal == 1:
+            guide._on_path(old)
+            assert guide._path is old
+    guide._on_path(old)
+    guide._tick()
+    report = json.loads(guide._status_pub.messages[-1].data)
+    assert report["goal_id"] == bytes([2] * 16).hex()
+    assert report["guidance"] == "NO_PATH"
+    assert guide._path is None
+    current = Path()
+    current.header.frame_id = "map"
+    current.header.stamp.sec, current.header.stamp.nanosec = second, 400_000_000
+    for x in (0., 1., 2.):
+        pose = PoseStamped()
+        pose.pose.position.x = x
+        current.poses.append(pose)
+    guide._on_path(current)
+    guide._tick()
+    assert json.loads(guide._status_pub.messages[-1].data)["guidance"] == "STRAIGHT"
+    guide._on_path(old)
+    assert guide._path is current
+    old.poses = []
+    guide._on_path(old)
+    assert guide._path is current
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("part, axis", [("linear", "x"), ("linear", "y"), ("angular", "z")])
+@pytest.mark.parametrize("sport_available", [False, True])
+def test_nonfinite_odometry_keeps_strict_json_and_sensor_fallback(guide, value, part, axis,
+                                                               sport_available):
+    if sport_available:
+        now = guide._now()
+        guide._sport.update(0., 0., 0., now - 0.2)
+        guide._sport.update(0.04, 0., 0., now)
+    odom = Odometry()
+    odom.header.stamp = guide.get_clock().now().to_msg()
+    odom.child_frame_id = "base_link"
+    setattr(getattr(odom.twist.twist, part), axis, value)
+    guide._on_odom(odom)
+    guide._tick()
+    report = json.loads(guide._status_pub.messages[-1].data,
+                        parse_constant=lambda token: pytest.fail(f"Invalid JSON number: {token}"))
+    if sport_available:
+        assert report["motion"] == "MOVING_FORWARD"
+        assert report["motion_source"] == "sportmodestate_pose_delta"
+        assert report["velocity"] == pytest.approx([0.2, 0., 0.])
+    else:
+        assert report["motion"] == "UNKNOWN"
+        assert report["motion_source"] == "unavailable"
+        assert report["velocity"] is None
+
+
+@pytest.mark.parametrize("distance, expected", [(float("nan"), None), (float("inf"), None),
+                                               (float("-inf"), None), (1.5, 1.5)])
+def test_feedback_distance_keeps_strict_json(guide, distance, expected):
+    from nav2_msgs.action import NavigateToPose
+    status(guide, GoalStatus.STATUS_EXECUTING)
+    message = NavigateToPose.Impl.FeedbackMessage()
+    message.goal_id.uuid = [1] * 16
+    message.feedback.distance_remaining = distance
+    message.feedback.number_of_recoveries = 2
+    guide._on_feedback(message)
+    guide._tick()
+    report = json.loads(guide._status_pub.messages[-1].data,
+                        parse_constant=lambda token: pytest.fail(f"Invalid JSON number: {token}"))
+    assert report["feedback"] == {"distance_remaining_m": expected, "number_of_recoveries": 2}
+
+
 def test_tf_failure_replaces_previous_guidance_and_odom_is_independent(guide):
     status(guide, 2)
     plan(guide)
