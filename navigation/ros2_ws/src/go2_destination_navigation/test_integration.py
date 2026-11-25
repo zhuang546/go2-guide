@@ -181,6 +181,54 @@ def test_external_destination_request_is_blocked_and_active_goal_is_canceled_on_
         assert node.active_pub.messages[-1].data is False
 
 
+def test_startup_discovery_cannot_dispatch_live_goal_before_lidar_is_ready():
+    from test_navigation import Handle, Message, fake_ros_modules, ns
+    from destination_node import create_node_class
+    registry = DestinationRegistry(Path(__file__).parent / 'config/destinations.json')
+    registry.config['map_coordinates_verified'] = True
+    modules = fake_ros_modules()
+    modules['rclpy.signals'] = SimpleNamespace(SignalHandlerOptions=SimpleNamespace(NO=0))
+    clock, observed = [10.], []
+    with patch.dict(sys.modules, modules):
+        node = create_node_class()(registry, True)
+        point = registry.resolve('D03')
+        node.current_pose = lambda: ns(transform=ns(translation=ns(x=point['x'], y=point['y']),
+                                                   rotation=ns(x=0., y=0., z=0., w=1.)))
+        node.count_publishers = lambda topic: 0
+        node.destroy_node = lambda: None
+
+        def spin_once(current, **kwargs):
+            clock[0] += .2
+            if observed:
+                current.phase = 'idle'  # 模擬Nav2の取消完了。
+                return
+            current.bridge_status = dict(mode='live', ready=True)
+            current.bridge_status_time = clock[0]
+            current.on_request(Message(data='C03'))
+            if current.planner.requests:
+                planned = Handle()
+                current.planner.requests[-1][1].complete(planned)
+                planned.future.complete(ns(status=4, result=ns(path=ns(poses=[1]))))
+            if current.navigator.requests:
+                current.navigator.requests[-1][1].complete(Handle())
+            current.tick()
+            observed.append((len(current.planner.requests), len(current.navigator.requests),
+                             current.active_pub.messages[-1].data))
+            raise KeyboardInterrupt
+
+        modules['rclpy'].init = lambda **kwargs: None
+        modules['rclpy'].ok = lambda: True
+        modules['rclpy'].try_shutdown = lambda: None
+        modules['rclpy'].spin_once = spin_once
+        args = navigate.parser().parse_args(['--with-perception', '--live', '--external-bridge'])
+        with patch('destination_node.create_node_class', return_value=lambda *a: node), \
+                patch.object(navigate.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(navigate.Children, 'close'), patch.object(navigate.signal, 'signal'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            assert navigate.run_ros(args, [], registry, None) == 130
+    assert observed == [(0, 0, False)]
+
+
 def test_duplicate_perception_is_not_started(exercise):
     code, started, _ = exercise([], publishers={'/navigation/proximity': 1})
     assert isinstance(code, str)

@@ -178,16 +178,17 @@ def run_ros(args, ros_args, registry, one_request):
             previous[sig] = signal.signal(sig, interrupt)
     try:
         node = create_node_class()(registry, args.live)
+        if args.with_perception:
+            from perception_monitor import PerceptionMonitor
+            monitor = PerceptionMonitor(node)
+            node.perception_ready_reason = monitor.ready_reason
         # Discover before choosing whether to start another navigation/command process.
         until = time.monotonic() + 1
         while time.monotonic() < until:
             rclpy.spin_once(node, timeout_sec=.05)
         if args.with_perception:
-            from perception_monitor import PerceptionMonitor
             if any(node.count_publishers(topic) for topic in ('/navigation/proximity', '/navigation/navigation_state')):
                 raise RuntimeError('障害物・方向通知が既に起動しています。重複起動せず既存の構成を確認してください')
-            monitor = PerceptionMonitor(node)
-            node.perception_ready_reason = monitor.ready_reason
             children.start('perception', [
                 'launch', 'go2_perception', 'go2_field.launch.py',
                 'cloud_topic:=' + args.cloud_topic, 'odom_topic:=' + args.odom_topic,
