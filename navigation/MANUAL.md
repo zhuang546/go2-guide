@@ -1,5 +1,85 @@
 # 実行・実機データ収集マニュアル
 
+## 目的地・障害物通知の統合実機テスト
+
+`test_go2_navigation.sh`は目的地担当の`navigate.py`と障害物担当の
+`go2_field.launch.py`を同時に起動します。単独起動は従来どおり使えます。
+初回とlaunch変更後には、先にROS環境とvenvを読み込んでビルドします。
+
+```bash
+cd ~/hackaton_proj/go2-guide
+source /opt/ros/humble/setup.bash
+source navigation/.venv/bin/activate
+cd navigation/ros2_ws
+python -m colcon build --symlink-install --packages-select go2_perception
+cd ../..
+bash navigation/scripts/test_go2_navigation.sh --check
+```
+
+`--check`はROS graphの確認だけで、補助ノードや駆動を起動しません。
+既存Nav2、同じ地図の`/map`、新鮮な`map→odom→base_link`、LiDAR TF、`/scan`が
+準備済みなら、次のコマンドで現在位置から計画し、近接・方向通知を同じ端末で確認します。
+
+```bash
+bash navigation/scripts/test_go2_navigation.sh --goal C03
+```
+
+既定ではLiDAR近接と方向・運動通知だけを起動し、実機への移動目標は送りません。
+経路計画だけの場合、NavigateToPoseが動かないので方向は`NO_PATH`のままでも正常です。
+`--goal`を省略すると既存の対話入力（目的地、停止、終了）を使えます。
+cloudは`/utlidar/cloud`、odomは`/utlidar/robot_odom`、cmdは`/cmd_vel`、
+stateは`/sportmodestate`です。`--cloud-topic`、`--odom-topic`、`--cmd-topic`、
+`--state-topic`で上書きし、同じ値を両プログラムに渡します。
+
+Nav2やLaserScanがない場合だけ、既存の起動ツールも同じプロセス管理に含められます。
+`--start-scan`には`ros-humble-pointcloud-to-laserscan`が必要です。必要なROSパッケージの
+導入は目的地担当のREADME_ja.txtを参照してください（この入口は自動インストールしません）。
+`--publish-lidar-tf`は既存のLiDAR TFがない場合だけ指定します。
+次の高さは2026-11-18の機体の例であり、床と機体の高さを現場で確認してください。
+
+```bash
+bash navigation/scripts/test_go2_navigation.sh --goal C03 \
+  --start-nav2 --start-scan --scan-min-height -0.26 --scan-max-height 0.60 \
+  --publish-lidar-tf --ready-timeout 90
+```
+
+この起動でもodomの動的TFは自動生成しません。`/odom`と`odom→base_link`がない場合は、
+目的地担当のREADME_ja.txtの手順で`sport_odometry.py`を用意し、
+確認済みの`--velocity-frame`を指定したうえで`--odom-topic /odom`を使ってください。
+Nav2を新しく起動した場合はRVizの2D Pose Estimateで初期位置を与えます。
+同梱の地図と現場の座標が一致することを確認した後に実機を動かす場合は、
+上の実際の構成に`--live --map-verified`を追加します。既存Nav2を使う例：
+
+```bash
+bash navigation/scripts/test_go2_navigation.sh --goal C03 --live --map-verified
+```
+
+従来の速度・地図・TF・Scan・bridgeの確認に加え、近接通知が新鮮な`OK`になるまで待ちます。
+移動中に通知がSTALE/TF_UNAVAILABLEになったり途切れたりすると、既存の取消処理を呼びます。
+ROS Topic経由の目的地指示にも同じ確認を適用します。近接通知は監視用であり、実際の回避は
+Nav2のcostmap/controllerが行います。Go2のheaderとPC時刻の差は補正せず、
+Nav2/TF/Scanに必要な時刻同期が未解決なら実機移動は準備完了になりません。
+
+校正済みカメラ画像・CameraInfo・カメラTF・点群との時刻同期を用意した場合だけ、
+`--enable-detector`を追加するとYOLOの`obstacle_event`も表示します。
+`--image-topic`、`--camera-info-topic`、raw画像用の`--calibration-file`、
+補正済み画像用の`--image-is-rectified`を指定できます。カメラドライバーは自動起動しません。
+
+同じperceptionやScanの重複起動を検出すると終了します。管理下の補助プロセスが落ちた場合も
+目的地の取消を試み、終了時は取消後に補助プロセスを停止します。
+補助プロセスの詳細ログは`ros2_ws/src/go2_destination_navigation/logs/`、ROSログは
+`navigation/bags/ros_logs/`です。どちらもローカル専用でGitから除外します。
+
+実機を使わない統合テストは、上のROS/venv/ビルド環境を読み込んだ端末で実行できます。
+テスト専用Topicとlocalhostの別ドメインを使い、Go2駆動指令は送りません。
+
+```bash
+source navigation/ros2_ws/install/setup.bash
+ROS_DOMAIN_ID=178 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
+  PYTHONPATH="$PWD/navigation/ros2_ws/src/go2_destination_navigation:${PYTHONPATH:-}" \
+  python -m pytest -q navigation/ros2_ws/src/go2_destination_navigation/test_integration*.py
+```
+
 ## 1. 実機の前に一度だけ準備する
 
 授業と同じUbuntu外部PCを使います。Go2とは有線LANで接続します。

@@ -31,12 +31,13 @@ def create_node_class():
             self.config = registry.config
             self.frame = self.config.get('frame_id', 'map')
             self.base = self.config.get('base_frame', 'base_link')
-            self.phase, self.token, self.handle = 'idle', 0, None
+            self.phase, self.token, self._goal_handle = 'idle', 0, None
             self.goal = None
             self.map_ok = False
             self.request_id = ''
             self.bridge_status = None
             self.bridge_status_time = -math.inf
+            self.perception_ready_reason = None
             self.started = self.cancel_started = 0.0
             self.buffer = tf2_ros.Buffer()
             self.listener = tf2_ros.TransformListener(self.buffer, self)
@@ -70,6 +71,10 @@ def create_node_class():
 
         def ready_reason(self, check_bridge=True):
             try:
+                if self.perception_ready_reason is not None:
+                    reason = self.perception_ready_reason()
+                    if reason:
+                        return reason
                 self.current_pose()
                 if not self.planner.server_is_ready():
                     return 'Nav2の経路計画アクションが起動していません'
@@ -144,7 +149,7 @@ def create_node_class():
                 if not self.registry.map.traversable(self.registry.map.cell((tf.transform.translation.x, tf.transform.translation.y))):
                     raise ValueError('現在位置が地図の走行可能領域外です。自己位置推定を確認してください')
                 self.request_id, self.goal = request_id, goal
-                self.phase, self.started, self.handle = 'planning', time.monotonic(), None
+                self.phase, self.started, self._goal_handle = 'planning', time.monotonic(), None
                 self.token += 1
                 token = self.token
                 request = ComputePathToPose.Goal()
@@ -169,7 +174,7 @@ def create_node_class():
                 if token != self.token:
                     handle.cancel_goal_async()
                     return
-                self.handle = handle
+                self._goal_handle = handle
                 handle.get_result_async().add_done_callback(lambda f: self.result(f, token, expected))
                 if self.phase != expected:
                     handle.cancel_goal_async()
@@ -201,7 +206,7 @@ def create_node_class():
                     self.current_pose()
                     request = NavigateToPose.Goal()
                     request.pose = self.make_pose(self.goal['x'], self.goal['y'], self.goal['yaw'])
-                    self.phase, self.started, self.handle = 'navigating', time.monotonic(), None
+                    self.phase, self.started, self._goal_handle = 'navigating', time.monotonic(), None
                     self.navigator.send_goal_async(request, feedback_callback=self.feedback).add_done_callback(lambda f: self.accepted(f, token, 'navigating'))
                 else:
                     tf = self.current_pose()
@@ -222,7 +227,7 @@ def create_node_class():
             pass
 
         def finish(self, state, **fields):
-            self.phase, self.handle = 'idle', None
+            self.phase, self._goal_handle = 'idle', None
             self.active_pub.publish(Bool(data=False))
             self.publish_status(state, **fields)
 
@@ -232,9 +237,9 @@ def create_node_class():
                 return
             self.phase, self.cancel_started = 'canceling', time.monotonic()
             self.publish_status('canceling', reason=reason)
-            if self.handle is not None:
+            if self._goal_handle is not None:
                 try:
-                    self.handle.cancel_goal_async()
+                    self._goal_handle.cancel_goal_async()
                 except Exception as exc:
                     self.publish_status('cancel_error', reason=str(exc))
 
@@ -255,7 +260,7 @@ def create_node_class():
                 # Do not accept a new goal after an unconfirmed cancellation.
                 self.phase = 'fault'
                 self.publish_status('cancel_unconfirmed', reason='停止を確認し、このノードを再起動してください')
-            self.active_pub.publish(Bool(data=self.live and self.phase == 'navigating' and self.handle is not None))
+            self.active_pub.publish(Bool(data=self.live and self.phase == 'navigating' and self._goal_handle is not None))
 
     return DestinationNode
 

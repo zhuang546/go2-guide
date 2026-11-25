@@ -33,11 +33,12 @@ class Children:
     def __init__(self):
         self.items, self.logs = [], []
 
-    def start(self, name, arguments):
+    def start(self, name, arguments, *, command=None):
         folder = ROOT / 'logs'
         folder.mkdir(exist_ok=True)
         log = (folder / (name + '_' + str(time.time_ns()) + '.log')).open('w', encoding='utf8')
-        process = subprocess.Popen([sys.executable, '-u', str(ROOT / name)] + arguments,
+        command = command if command is not None else [sys.executable, '-u', str(ROOT / name)]
+        process = subprocess.Popen(command + arguments,
                                    cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=(os.name == 'posix'))
         self.items.append((process, log.name))
@@ -92,6 +93,17 @@ def parser():
     p.add_argument('--scan-topic', default='/scan')
     p.add_argument('--odom-topic', default='/odom')
     p.add_argument('--cmd-topic', default='/cmd_vel')
+    p.add_argument('--with-perception', action='store_true', help='LiDAR近接・進行方向通知を同時起動する')
+    p.add_argument('--cloud-topic', default='/utlidar/cloud')
+    p.add_argument('--publish-lidar-tf', action='store_true', help='既存のLiDAR TFがない場合だけ記録済み変換を配信する')
+    p.add_argument('--enable-detector', action='store_true', help='校正済みカメラ入力を使うYOLO通知も起動する')
+    p.add_argument('--image-topic', default='/camera/image_raw')
+    p.add_argument('--camera-info-topic', default='/camera/camera_info')
+    p.add_argument('--calibration-file', default='')
+    p.add_argument('--image-is-rectified', action='store_true')
+    p.add_argument('--start-scan', action='store_true', help='既存LaserScanがない場合だけ点群から変換する')
+    p.add_argument('--scan-min-height', type=float, help='base_link基準の最小障害物高さ[m]')
+    p.add_argument('--scan-max-height', type=float, help='base_link基準の最大障害物高さ[m]')
     p.add_argument('--ready-timeout', type=float, default=30.)
     return p
 
@@ -101,6 +113,12 @@ def main(argv=None):
     args, ros_args = p.parse_known_args(argv)
     if not math.isfinite(args.ready_timeout) or args.ready_timeout <= 0:
         p.error('準備待ち時間は正の数値にしてください')
+    if args.start_scan and (args.scan_min_height is None or args.scan_max_height is None
+                           or not all(math.isfinite(v) for v in (args.scan_min_height, args.scan_max_height))
+                           or args.scan_min_height >= args.scan_max_height):
+        p.error('--start-scanには有効な--scan-min-height < --scan-max-heightが必要です')
+    if (args.enable_detector or args.publish_lidar_tf) and not args.with_perception:
+        p.error('--enable-detector/--publish-lidar-tfには--with-perceptionが必要です')
     try:
         if args.import_config:
             import_editor_config(args.import_config, args.config)
@@ -160,10 +178,31 @@ def run_ros(args, ros_args, registry, one_request):
             previous[sig] = signal.signal(sig, interrupt)
     try:
         node = create_node_class()(registry, args.live)
+        if args.with_perception:
+            from perception_monitor import PerceptionMonitor
+            monitor = PerceptionMonitor(node)
+            node.perception_ready_reason = monitor.ready_reason
         # Discover before choosing whether to start another navigation/command process.
         until = time.monotonic() + 1
         while time.monotonic() < until:
             rclpy.spin_once(node, timeout_sec=.05)
+        if args.with_perception:
+            if any(node.count_publishers(topic) for topic in ('/navigation/proximity', '/navigation/navigation_state')):
+                raise RuntimeError('障害物・方向通知が既に起動しています。重複起動せず既存の構成を確認してください')
+            children.start('perception', [
+                'launch', 'go2_perception', 'go2_field.launch.py',
+                'cloud_topic:=' + args.cloud_topic, 'odom_topic:=' + args.odom_topic,
+                'cmd_vel_topic:=' + args.cmd_topic, 'state_topic:=' + args.state_topic,
+                'publish_lidar_tf:=' + str(args.publish_lidar_tf).lower(),
+                'enable_detector:=' + str(args.enable_detector).lower(),
+                'image_topic:=' + args.image_topic, 'camera_info_topic:=' + args.camera_info_topic,
+                'image_is_rectified:=' + str(args.image_is_rectified).lower(),
+            ] + (['calibration_file:=' + args.calibration_file] if args.calibration_file else []), command=['ros2'])
+        if args.start_scan:
+            if node.count_publishers(args.scan_topic):
+                raise RuntimeError('LaserScanが既に配信されています。--start-scanを外してください')
+            children.start('start_scan.py', ['--cloud-topic', args.cloud_topic, '--scan-topic', args.scan_topic,
+                           '--min-height', str(args.scan_min_height), '--max-height', str(args.scan_max_height)])
         if args.start_nav2:
             if node.planner.server_is_ready() or node.navigator.server_is_ready():
                 raise RuntimeError('Nav2が既に起動しています。--start-nav2を外してください')

@@ -29,6 +29,7 @@ tmp/
 .pytest_cache/
 .DS_Store
 bags/
+navigation/ros2_ws/src/go2_destination_navigation/logs/
 
 # Local Korean originals (all directories)
 kor_*
