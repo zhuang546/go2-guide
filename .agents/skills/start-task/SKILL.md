@@ -12,7 +12,7 @@ description: In the Go2 Guide repository, create a task branch on request, autom
 
 ## How to Create a Branch
 
-By default, run `git fetch origin` first. Once it succeeds, create and switch to the branch with `git switch --no-track -c <branch-name> origin/main`. Use the user's chosen starting point if they specify one. Preserve existing changes and tell the user the new branch name after switching successfully.
+By default, run `git fetch origin` first. If an HTTPS fetch needs credentials, reuse an existing GitHub CLI login with the command-scoped helper in [open-pr](../open-pr/SKILL.md). Once the fetch succeeds, create and switch to the branch with `git switch --no-track -c <branch-name> origin/main`. Use the user's chosen starting point if they specify one. Preserve existing changes and tell the user the new branch name after switching successfully.
 
 ## Before Committing or Pushing
 
