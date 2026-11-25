@@ -1,183 +1,115 @@
 # Development and Contribution Guide
 
-This document describes the development guidelines and GitHub collaboration workflow for the Go2 Guide Dog project.
+This guide describes the development rules for Go2 Guide Dog and how the team works together using Codex Skills.
 
-This project is developed as part of a Physical AI course. During the initial stage, each functional module will be developed and tested independently, followed by system integration.
+This is a team project for a Physical AI course. In the initial stage, each feature is implemented and verified independently before system integration.
 
 ## 1. Project Structure
 
-The initial repository structure is organized as follows:
+The planned repository layout is:
 
 ```text
-go2-guide-dog/
-├── navigation/       # Path planning, obstacle detection and avoidance
+go2-guide/
+├── .agents/skills/   # Codex development Skills
+├── navigation/       # Path planning, obstacle detection, and avoidance
 ├── interaction/      # Speech recognition, dialogue, and speech synthesis
-├── integration/      # System integration
-├── docs/             # Technical documentation and interface specifications
+├── integration/      # Module integration
+├── docs/             # Development guide, technical docs, and interface specifications
 ├── README.md         # Project overview
-├── CONTRIBUTING.md   # Development guidelines
 └── .gitignore
 ```
 
-- Each team should primarily work within its assigned directory.
-- Internal directory structures may be adjusted as development progresses.
-- Changes affecting multiple modules should be discussed with the team in advance.
+- Each team works in its assigned directory.
+- Directory layouts can change as development progresses.
+- Discuss changes that affect multiple modules with the team in advance.
 
 ## 2. Development Environment
 
-The recommended development environment is:
+The project uses the following development environment as a starting point:
 
-- **Language:** Python
-- **OS:** Ubuntu 22.04 (WSL2 is also supported)
-- **Robot:** Unitree Go2
-- **ROS:** ROS2 Humble (where needed)
-- **Python environment management:** `uv` recommended
-- **Version control:** Git / GitHub
+- **Language** — Python
+- **OS** — Ubuntu 22.04 (WSL2 is also supported)
+- **Robot** — Unitree Go2
+- **ROS** — ROS2 Humble (where needed)
+- **Python environment management** — `uv` recommended
+- **Version control** — Git and GitHub
 
-Different modules may require different dependencies and development environments. A fully unified environment is not required during the initial development stage.
+Modules can use different libraries and runtime environments during early development. Document how to run each module and what it depends on in a README or other relevant documentation.
 
-However, each module should document its dependencies and instructions for running the code in a README or other relevant documentation.
+## 3. Collaborating with Codex Skills
 
-## 3. GitHub Collaboration Workflow
+Open this repository in Codex and provide a Skill name and request, as shown below. Set up Git and the GitHub CLI (`gh`), and authenticate with your own GitHub account.
 
-### 3.1 Branch Management
+Develop features and fixes on a task branch and bring them into `main` through a pull request (PR).
 
-The `main` branch should remain stable. New features and fixes should be developed in separate branches.
+### 3.1 Start a Task
 
-Example branch names:
-
-- `feat/speech-recognition`
-- `feat/obstacle-detection`
-- `fix/navigation-error`
-- `docs/update-readme`
-
-As a general rule, do not commit directly to `main`.
-
-### 3.2 Basic Development Workflow
-
-**Step 1: Update your local main branch**
-
-```bash
-git switch main
-git pull origin main
-```
-
-**Step 2: Create a feature branch**
-
-```bash
-git switch -c feat/your-feature
-```
-
-**Step 3: Make changes and commit**
-
-```bash
-git add .
-git commit -m "feat: add speech recognition"
-```
-
-**Step 4: Push your branch to GitHub**
-
-```bash
-git push -u origin feat/your-feature
-```
-
-**Step 5: Open a Pull Request (PR)**
-
-Create a PR on GitHub describing the changes and the results of testing.
-
-**Step 6: Review and merge**
-
-As a general rule, another team member should review the changes before merging the PR into `main`.
-
-The feature branch may be deleted after merging.
-
-### 3.3 Commit Messages
-
-Use short, descriptive commit messages in English.
-
-Recommended format:
+Ask [start-task](../../.agents/skills/start-task/SKILL.md) to create a task branch. You can then ask Codex to implement the change in the same conversation.
 
 ```text
-<type>: <description>
+$start-task Create a task branch for confirming the destination by voice.
 ```
 
-Common types:
+### 3.2 Create or Update a PR
 
-| Type | Description |
-|---|---|
-| `feat` | New feature |
-| `fix` | Bug fix |
-| `docs` | Documentation changes |
-| `refactor` | Code restructuring |
-| `test` | Adding or updating tests |
-| `chore` | Environment or maintenance changes |
-
-Examples:
+Once the changes are ready, the usual workflow is to ask Codex to open the PR, review it, and merge it if it passes, all in one message.
 
 ```text
-feat: add voice command parser
-fix: resolve microphone input error
-docs: update installation guide
+Use $open-pr to open a PR targeting main for these changes, then use $review-pr to review it. Merge it if it passes.
 ```
 
-## 4. Issues and Pull Requests
+To create or update the PR only, ask [open-pr](../../.agents/skills/open-pr/SKILL.md) in the same conversation.
 
-### GitHub Issues
+```text
+$open-pr Open a PR to bring these changes into main.
+```
 
-Use GitHub Issues to track development tasks and bugs when appropriate.
+Codex returns the PR number and link. If it asks which changes to include, specify the scope of the PR.
 
-Each Issue should ideally include:
+### 3.3 Review and Merge a PR
 
-- Task objective
-- Assigned member
-- Completion criteria
+Give [review-pr](../../.agents/skills/review-pr/SKILL.md) the PR number or link. Say whether you want a review only or a merge if it passes.
 
-### Pull Requests
+```text
+$review-pr Review PR #12.
+$review-pr Review PR #12 and merge it if it passes.
+```
 
-Each PR should briefly describe:
+If the review finds issues, use the findings to decide how to proceed. After making fixes, run `$open-pr` on the same branch to update the PR, then request another review using the same number.
 
-- What has changed
-- How to run or test the changes
-- What has been verified
-- Any known issues or limitations
+## 4. Code and Documentation
 
-Strict review procedures and automated testing are not mandatory during the initial development stage.
-
-## 5. Code and Documentation
-
-- Follow PEP 8 conventions for Python code whenever practical.
-- Use clear English names for variables, functions, and files.
-- Add comments when the logic is not immediately obvious.
+- Follow PEP 8 conventions for Python code.
+- Use clear English names for functions, variables, and files.
+- Add comments where needed for complex logic.
 - Keep modules independently testable whenever possible.
-- Update dependency files when introducing new libraries.
-- Discuss changes to inter-module interfaces with the relevant members and document them under `docs/`.
+- Update dependency files when adding libraries.
+- Discuss changes to inter-module inputs and outputs with the relevant teammates and document them under `docs/`.
+- Write concise English commit messages that describe the change. The recommended format is `<type>: <description>`, with types such as `feat`, `fix`, `docs`, `refactor`, `test`, and `chore`.
 
-Do not commit the following files to GitHub:
+As a rule, keep the following files out of GitHub commits:
 
 - Python virtual environments (`.venv/`)
 - Cache files (`__pycache__/`)
-- API keys or passwords (`.env`, etc.)
-- Large model weights or temporary data files
+- API keys and passwords (for example, in `.env`)
+- Large model weights and temporary data
 
-## 6. Robot Testing and Safety
+## 5. Robot Testing and Safety
 
-Safety is a priority when testing with the physical Go2 robot.
+Prioritize safety when working with the physical Go2 robot.
 
-- Perform initial tests in a controlled, safe environment.
-- Confirm how to stop the robot before running motion-related code.
-- Use extra caution when running untested movement or navigation code.
+- Run initial tests in a safe environment.
+- Confirm how to stop the robot before moving it.
+- Use particular care when running unverified motion or navigation code on the robot.
 - Share important robot-control changes with the team.
-- This project is an educational prototype and must not be used as a real-world mobility aid for independent travel by visually impaired users.
+- This project is an educational prototype and must not be used to support independent travel by people with visual impairments.
 
-## 7. Team Communication
+## 6. Team Communication
 
-- **Microsoft Teams:** Daily communication, discussions, and progress updates
-- **GitHub Issues:** Development tasks and bug tracking
-- **GitHub Pull Requests:** Code review and merging changes
-- **GitHub Docs / README:** Technical documentation and setup instructions
+Discuss work in person when working together. Use Slack for online communication and discussion, and to share tasks, bugs, progress, and review results.
 
-If you encounter problems or need to make changes affecting other modules, communicate with the team as early as possible.
+Share changes or problems that affect other modules early. Keep technical information and run instructions for future reference in the repository's `docs/` directory or README.
 
 ---
 
-These guidelines are intended for the initial development stage and may be updated as the project progresses through team discussion.
+These guidelines apply to the initial development stage. The team will update them as development progresses.
