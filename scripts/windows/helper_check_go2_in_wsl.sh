@@ -10,7 +10,7 @@ SETUP="$HOME/unitree_ros2/setup.sh"
 # mirroredモードのNIC名はeth1などの順番で決まり、MACアドレス由来のenx…にならないためIPで探す
 NIC=$(ip -o -4 addr show | awk -v ip="$PC_IP/" 'index($4, ip) == 1 {print $2; exit}')
 if [[ -z "$NIC" ]]; then
-    echo "WSL内に$PC_IPを持つNICがありません。WSLがmirroredモードで起動しているか確認してください。"
+    echo "WSL内に${PC_IP}を持つNICがありません。WSLがmirroredモードで起動しているか確認してください。"
     if command -v wslinfo >/dev/null; then
         echo "現在のネットワークモード: $(wslinfo --networking-mode 2>/dev/null || echo 不明)"
     fi
@@ -31,7 +31,7 @@ fi
 if grep -q /opt/ros/foxy "$SETUP" || ! grep -q "NetworkInterface name=\"$NIC\"" "$SETUP"; then
     cp "$SETUP" "$SETUP.bak.$(date +%Y%m%d%H%M%S)"
     sed -i "s#/opt/ros/foxy#/opt/ros/humble#; s#NetworkInterface name=\"[^\"]*\"#NetworkInterface name=\"$NIC\"#" "$SETUP"
-    echo "$SETUP をHumble・$NIC用に更新しました。元のファイルは $SETUP.bak.* です。"
+    echo "$SETUP をHumble・${NIC}用に更新しました。元のファイルは $SETUP.bak.* です。"
 fi
 if ! grep -q "NetworkInterface name=\"$NIC\"" "$SETUP"; then
     echo "$SETUP にNetworkInterfaceの設定が見つかりません。CYCLONEDDS_URIを確認してください。"
