@@ -394,7 +394,9 @@ def main(argv=None):
     parser.add_argument("--square", type=float, default=0.025)
     parser.add_argument("--measurements", type=Path)
     parser.add_argument("--notes", default="")
-    parser.add_argument("--camera-interface", default="enx9c69d36cc027")
+    # 既定値は自分のUSB-LANアダプタ（Realtek RTL8153、MAC 00:e0:4c:68:03:d9）。
+    # 2026-11-18のアダプタ（enx9c69d36cc027）とは別の機器。
+    parser.add_argument("--camera-interface", default="enx00e04c6803d9")
     parser.add_argument("--no-camera-sdk", action="store_true")
     parser.add_argument("--extra-file", type=Path, action="append", default=[])
     args = parser.parse_args(argv)

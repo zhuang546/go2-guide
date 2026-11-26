@@ -110,7 +110,7 @@ SDKは任意依存で、既存のROSカメラがあれば不要です。
 同じログが出たら、次の2つを比べて原因を切り分けます（venvを有効にし、`~/unitree_ros2/setup.sh`をsourceした端末で実行）。
 
 ```bash
-NIC=enx9c69d36cc027
+NIC=enx00e04c6803d9   # ジョンのUSB-LANアダプタ（Realtek RTL8153）。別のアダプタならip -br linkの名前に置き換える
 # A: SDKだけ。codeが0で/tmp/go2_front.jpgが開ければSDKとネットワークは正常
 python -c "from unitree_sdk2py.core.channel import ChannelFactoryInitialize as F; from unitree_sdk2py.go2.video.video_client import VideoClient as V; F(0,'$NIC'); c=V(); c.SetTimeout(3.0); c.Init(); code,d=c.GetImageSample(); print('code',code,len(d)); open('/tmp/go2_front.jpg','wb').write(bytes(d))"
 # B: 先にrclpyのノードを作る。AだけがOKなら、ROSとSDKの同一プロセス利用が原因候補
@@ -126,16 +126,18 @@ Aも失敗する場合は、`env -u CYCLONEDDS_URI python -c "…Aと同じ…"`
 - PC側のNICにGo2と同じサブネットの固定IPを付けます（例：`192.168.123.222/24`）。Go2本体は`192.168.123.161`です。自分のIPへのpingは接続確認になりません。
 - 公式`unitree_ros2`の`setup.sh`は`/opt/ros/foxy`とNIC`enp3s0`が固定されています。Humbleでは両方を書き換えます。
   書き換えないと、入口スクリプトが自動で読み込んだときに停止するか、別のNICを使います。
+- NIC名は`enx`＋USB-LANアダプタのMACアドレスです。同じアダプタならPCを変えても同じ名前で、アダプタを替えると変わります。
+  2026-11-18のアダプタ(TA's adapter)は`enx9c69d36cc027`、ジョンのアダプタ（Realtek RTL8153、MAC `00:e0:4c:68:03:d9`）は`enx00e04c6803d9`です。
 
 ```bash
-NIC=enx9c69d36cc027   # ip -br linkで確認した名前に置き換える
+NIC=enx00e04c6803d9   # ジョンのUSB-LANアダプタ。別のアダプタならip -br linkで確認した名前に置き換える
 sudo ip link set $NIC up
 sudo ip addr add 192.168.123.222/24 dev $NIC
 ping -c 3 192.168.123.161
 sudo apt install ros-humble-rmw-cyclonedds-cpp ros-humble-rosidl-generator-dds-idl libyaml-cpp-dev
 git clone https://github.com/unitreerobotics/unitree_ros2 ~/unitree_ros2
 (source /opt/ros/humble/setup.bash && cd ~/unitree_ros2/cyclonedds_ws && colcon build)   # venvを有効にしていない端末で
-sed -i "s#/opt/ros/foxy#/opt/ros/humble#; s#enp3s0#$NIC#" ~/unitree_ros2/setup.sh
+sed -i "s#/opt/ros/foxy#/opt/ros/humble#; s#NetworkInterface name=\"[^\"]*\"#NetworkInterface name=\"$NIC\"#" ~/unitree_ros2/setup.sh
 source ~/unitree_ros2/setup.sh && ros2 daemon stop
 ros2 topic echo /sportmodestate --once
 ```
