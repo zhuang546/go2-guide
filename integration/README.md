@@ -15,7 +15,7 @@ interaction（`interaction/go2_voice`）の文言・TTS・Go2スピーカーで�
 
 - `prepare`：interactionの`check_tts.synthesize`（OpenRouter TTS）で文言をWAVにし、`integration/audio_cache/`へ保存します。
   案内は遅れると意味がないので、TTSは事前に一度だけ行います（Git管理外）。
-- `run`：起動時にWAVをGo2へ一度だけアップロードし（interactionの`open_robot`とAudioHubを使用）、
+- `run`：起動時にWAVをGo2へ一度だけアップロードし（同名の古い音声は消して入れ直す。interactionの`open_robot`とAudioHubを使用）、
   イベントを受けたら再生だけを行います。3秒以上前のイベントは読まず、停止/再開が連続した場合は最新だけを読みます。
   終了時（Ctrl+C）にアップロードした音声をGo2から削除します。
 - `--sink local`はPCのスピーカー（Ubuntuは`aplay`）で再生します。Go2なしの確認用です。

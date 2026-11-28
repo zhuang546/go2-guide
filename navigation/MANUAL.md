@@ -40,8 +40,19 @@ bash navigation/scripts/test_go2_navigation.sh --goal C03 --enable-detector \
   --camera gst --network-interface enx00e04c6803d9 --rviz
 ```
 
-`--with-perception`の統合起動では、起動中だけGo2内蔵の障害物回避を無効にし、終了時に元へ戻します
-（`--keep-builtin-avoid`で無効化しません）。`--enable-detector`では停止判定（`/navigation/obstacle_guard`）が
+`--live --enable-detector`（実機を動かし、人の前での停止判定もある場合）だけ、起動中はGo2内蔵の障害物回避を
+無効にし、終了時に元へ戻します（`--keep-builtin-avoid`で無効化しません）。経路計画のみや検出なしの起動では変更しません。
+通信断・強制終了などで戻らなかった場合は、次の手順で手動で有効に戻します（先に`echo`を起動）。
+
+```bash
+ros2 topic echo /api/obstacles_avoid/response &
+ros2 topic pub --once /api/obstacles_avoid/request unitree_api/msg/Request \
+  "{header: {identity: {id: 1, api_id: 1001}}, parameter: '{\"enable\": true}'}"
+ros2 topic pub --once /api/obstacles_avoid/request unitree_api/msg/Request \
+  "{header: {identity: {id: 2, api_id: 1002}}, parameter: '{}'}"   # data: '{"enable":true}'なら復帰済み
+```
+
+`--enable-detector`では停止判定（`/navigation/obstacle_guard`）が
 OKでない間は目的地を受け付けず、移動中なら取り消します。人の前ではholdでGo2が止まり、
 Nav2のgoalは残るので、人がいなくなれば続きから進みます（30秒を超えるとNav2がgoalを失敗にします）。
 実機を動かすときは従来どおり`--live --map-verified`を追加します。

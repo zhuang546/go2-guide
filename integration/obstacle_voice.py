@@ -117,15 +117,23 @@ class Go2Sink:
 
         robot = await self.stack.enter_async_context(open_robot(load_settings()))
         self.hub = WebRTCAudioHub(robot)
-        listed = {i.get("CUSTOM_NAME"): i.get("UNIQUE_ID") for i in _audio_items(await self.hub.get_audio_list())}
+        stems = {p.stem for p in self.files}
+        # 前回の異常終了で残った同名の音声は、文言を作り直した後でも古いままなので消して入れ直す。
+        stale = {i.get("UNIQUE_ID") for i in _audio_items(await self.hub.get_audio_list())
+                 if i.get("CUSTOM_NAME") in stems}
+        for audio_id in stale:
+            with contextlib.suppress(Exception):
+                await self.hub.delete_record(audio_id)
         for path in self.files:
-            if path.stem not in listed:
-                # このドライバーは音声データをbase64で標準出力に流すので抑止する。
-                with contextlib.redirect_stdout(io.StringIO()):
-                    await self.hub.upload_audio_file(str(path))
-                self.uploaded.append(path.stem)
+            # このドライバーは音声データをbase64で標準出力に流すので抑止する。
+            with contextlib.redirect_stdout(io.StringIO()):
+                await self.hub.upload_audio_file(str(path))
+            self.uploaded.append(path.stem)
+        listed = {}
         for _ in range(10):
-            listed = {i.get("CUSTOM_NAME"): i.get("UNIQUE_ID") for i in _audio_items(await self.hub.get_audio_list())}
+            # 削除の反映前に一覧を読んでも、消した古いIDは使わない。
+            listed = {i.get("CUSTOM_NAME"): i.get("UNIQUE_ID") for i in _audio_items(await self.hub.get_audio_list())
+                      if i.get("UNIQUE_ID") not in stale}
             if all(p.stem in listed for p in self.files):
                 break
             await asyncio.sleep(1)

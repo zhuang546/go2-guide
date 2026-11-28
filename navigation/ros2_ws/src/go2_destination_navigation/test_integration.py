@@ -145,8 +145,8 @@ def test_integrated_plan_only_shares_topics_and_never_starts_bridge(exercise):
                   'state_topic:=/test/state', 'publish_lidar_tf:=false', 'enable_detector:=false']:
         assert value in arguments
     assert 'calibration_file:=' not in arguments
-    # 統合起動では既定でGo2内蔵の障害物回避を起動中だけ無効にする。
-    for value in ['camera:=none', 'rviz:=false', 'disable_builtin_avoid:=true']:
+    # 実機を動かさない経路計画だけでは、Go2内蔵の障害物回避を変更しない。
+    for value in ['camera:=none', 'rviz:=false', 'disable_builtin_avoid:=false']:
         assert value in arguments
     assert not any(value.startswith('network_interface:=') for value in arguments)
     assert events.index('cancel:shutdown') < events.index('close')
@@ -159,6 +159,18 @@ def test_camera_rviz_and_builtin_avoid_options_are_forwarded(exercise):
     arguments = started[0].args[1]
     for value in ['camera:=gst', 'network_interface:=enx0', 'rviz:=true', 'disable_builtin_avoid:=false']:
         assert value in arguments
+
+
+@pytest.mark.parametrize('arguments, disabled', [
+    (['--live', '--enable-detector'], True),
+    (['--live', '--enable-detector', '--keep-builtin-avoid'], False),
+    (['--live'], False),
+    (['--enable-detector'], False),
+])
+def test_builtin_avoid_is_disabled_only_for_live_motion_with_person_guard(exercise, arguments, disabled):
+    _, started, _ = exercise(arguments)
+    perception = next(call.args[1] for call in started if call.args[0] == 'perception')
+    assert 'disable_builtin_avoid:=' + str(disabled).lower() in perception
 
 
 def test_optional_camera_configuration_is_forwarded(exercise):

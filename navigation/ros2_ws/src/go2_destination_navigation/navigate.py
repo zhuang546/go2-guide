@@ -106,7 +106,7 @@ def parser():
     p.add_argument('--network-interface', default='', help='Go2に接続したNIC名（--camera gst/sdk2）')
     p.add_argument('--rviz', action='store_true', help='地図・経路・YOLO映像のRVizを開く')
     p.add_argument('--keep-builtin-avoid', action='store_true',
-                   help='Go2内蔵の障害物回避を無効にしない（既定は起動中だけ無効にし終了時に戻す）')
+                   help='Go2内蔵の障害物回避を無効にしない（既定は--live --enable-detectorの起動中だけ無効にし終了時に戻す）')
     p.add_argument('--start-scan', action='store_true', help='既存LaserScanがない場合だけ点群から変換する')
     p.add_argument('--scan-min-height', type=float, help='base_link基準の最小障害物高さ[m]')
     p.add_argument('--scan-max-height', type=float, help='base_link基準の最大障害物高さ[m]')
@@ -208,7 +208,9 @@ def run_ros(args, ros_args, registry, one_request):
                 'image_topic:=' + args.image_topic, 'camera_info_topic:=' + args.camera_info_topic,
                 'image_is_rectified:=' + str(args.image_is_rectified).lower(),
                 'camera:=' + args.camera, 'rviz:=' + str(args.rviz).lower(),
-                'disable_builtin_avoid:=' + str(not args.keep_builtin_avoid).lower(),
+                # 内蔵回避を切るのは、こちらが実機を動かし人の前での停止判定もある場合だけ。
+                'disable_builtin_avoid:=' + str(args.live and args.enable_detector
+                                                and not args.keep_builtin_avoid).lower(),
             ] + (['calibration_file:=' + args.calibration_file] if args.calibration_file else [])
               + (['network_interface:=' + args.network_interface] if args.network_interface else []),
                 command=['ros2'])

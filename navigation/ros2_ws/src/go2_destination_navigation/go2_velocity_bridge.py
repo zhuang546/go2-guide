@@ -35,7 +35,7 @@ def main():
             self.active = self.moving = False
             # 障害物担当のobstacle_arbiterが人を検出している間true。最後に受けた値を保つ（途絶時も停止側）。
             self.hold = False
-            self.pub =self.create_publisher(Request, '/api/sport/request', 10) if args.live else None
+            self.pub = self.create_publisher(Request, '/api/sport/request', 10) if args.live else None
             self.status_pub = self.create_publisher(String, '/go2_nav/bridge_status', 10)
             self.create_subscription(Twist, args.cmd_topic, self.on_cmd, 1)
             self.create_subscription(SportModeState, args.state_topic, self.on_state, qos_profile_sensor_data)
