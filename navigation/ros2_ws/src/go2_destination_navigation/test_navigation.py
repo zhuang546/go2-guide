@@ -124,6 +124,8 @@ class Nav2ConfigTests(unittest.TestCase):
         output = configure(params, '/actual_scan', '/actual_odom', .4)
         self.assertEqual(output['bt_navigator']['ros__parameters']['plugin_lib_names'], ['installed_plugin'])
         self.assertEqual(output['controller_server']['ros__parameters']['FollowPath']['max_vel_x'], .2)
+        progress = output['controller_server']['ros__parameters']['progress_checker']
+        self.assertEqual(progress['movement_time_allowance'], 30.0)
         self.assertFalse(output['planner_server']['ros__parameters']['GridBased']['allow_unknown'])
         local = output['local_costmap']['local_costmap']['ros__parameters']
         self.assertNotIn('footprint', local)

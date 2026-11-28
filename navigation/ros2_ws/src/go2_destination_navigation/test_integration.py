@@ -36,6 +36,23 @@ def test_monitor_requires_fresh_valid_lidar_and_receives_all_notifications(capsy
     assert 'LEFT' in output and 'chair' in output
 
 
+def test_monitor_with_detector_requires_fresh_guard_and_prints_guide_events(capsys):
+    callbacks = {}
+    node = SimpleNamespace(create_subscription=lambda kind, topic, callback, depth:
+                           callbacks.update({topic: callback}))
+    with patch.dict(sys.modules, {'std_msgs.msg': SimpleNamespace(String=SimpleNamespace)}), \
+            patch('perception_monitor.time.monotonic', return_value=10.):
+        monitor = PerceptionMonitor(node, require_guard=True)
+        callbacks['/navigation/proximity'](SimpleNamespace(data='{"status":"OK"}'))
+        assert 'obstacle_guard' in monitor.ready_reason()
+        callbacks['/navigation/obstacle_guard'](SimpleNamespace(data='{"status":"CAMERA_STALE"}'))
+        assert 'CAMERA_STALE' in monitor.ready_reason()
+        callbacks['/navigation/obstacle_guard'](SimpleNamespace(data='{"status":"OK","hold":true}'))
+        assert monitor.ready_reason() is None
+        callbacks['/navigation/guide_event'](SimpleNamespace(data='MOVING_OBSTACLE'))
+    assert '[guide_event] MOVING_OBSTACLE' in capsys.readouterr().out
+
+
 def test_children_launch_ros2_without_changing_python_script_invocation(tmp_path):
     process = Mock()
     process.poll.return_value = 0
@@ -128,7 +145,20 @@ def test_integrated_plan_only_shares_topics_and_never_starts_bridge(exercise):
                   'state_topic:=/test/state', 'publish_lidar_tf:=false', 'enable_detector:=false']:
         assert value in arguments
     assert 'calibration_file:=' not in arguments
+    # 統合起動では既定でGo2内蔵の障害物回避を起動中だけ無効にする。
+    for value in ['camera:=none', 'rviz:=false', 'disable_builtin_avoid:=true']:
+        assert value in arguments
+    assert not any(value.startswith('network_interface:=') for value in arguments)
     assert events.index('cancel:shutdown') < events.index('close')
+
+
+def test_camera_rviz_and_builtin_avoid_options_are_forwarded(exercise):
+    code, started, _ = exercise(['--enable-detector', '--camera', 'gst', '--network-interface', 'enx0',
+                                '--rviz', '--keep-builtin-avoid'])
+    assert code == 0
+    arguments = started[0].args[1]
+    for value in ['camera:=gst', 'network_interface:=enx0', 'rviz:=true', 'disable_builtin_avoid:=false']:
+        assert value in arguments
 
 
 def test_optional_camera_configuration_is_forwarded(exercise):
@@ -257,6 +287,7 @@ def test_existing_scan_is_not_replaced(exercise):
 @pytest.mark.parametrize('arguments', [
     ['--start-scan'], ['--start-scan', '--scan-min-height', 'nan', '--scan-max-height', '1'],
     ['--start-scan', '--scan-min-height', '1', '--scan-max-height', '0'], ['--enable-detector'],
+    ['--camera', 'gst'], ['--with-perception', '--camera', 'gst'], ['--rviz'],
 ])
 def test_invalid_integration_options_fail_before_ros_start(arguments):
     with pytest.raises(SystemExit) as error:

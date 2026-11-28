@@ -101,6 +101,12 @@ def parser():
     p.add_argument('--camera-info-topic', default='/camera/camera_info')
     p.add_argument('--calibration-file', default='')
     p.add_argument('--image-is-rectified', action='store_true')
+    p.add_argument('--camera', choices=('none', 'gst', 'sdk2'), default='none',
+                   help='カメラ映像の取得方法（none=既存Topicを使う）。probe_go2_camera.shの推奨に従う')
+    p.add_argument('--network-interface', default='', help='Go2に接続したNIC名（--camera gst/sdk2）')
+    p.add_argument('--rviz', action='store_true', help='地図・経路・YOLO映像のRVizを開く')
+    p.add_argument('--keep-builtin-avoid', action='store_true',
+                   help='Go2内蔵の障害物回避を無効にしない（既定は起動中だけ無効にし終了時に戻す）')
     p.add_argument('--start-scan', action='store_true', help='既存LaserScanがない場合だけ点群から変換する')
     p.add_argument('--scan-min-height', type=float, help='base_link基準の最小障害物高さ[m]')
     p.add_argument('--scan-max-height', type=float, help='base_link基準の最大障害物高さ[m]')
@@ -117,8 +123,11 @@ def main(argv=None):
                            or not all(math.isfinite(v) for v in (args.scan_min_height, args.scan_max_height))
                            or args.scan_min_height >= args.scan_max_height):
         p.error('--start-scanには有効な--scan-min-height < --scan-max-heightが必要です')
-    if (args.enable_detector or args.publish_lidar_tf) and not args.with_perception:
-        p.error('--enable-detector/--publish-lidar-tfには--with-perceptionが必要です')
+    if (args.enable_detector or args.publish_lidar_tf or args.camera != 'none' or args.rviz) \
+            and not args.with_perception:
+        p.error('--enable-detector/--publish-lidar-tf/--camera/--rvizには--with-perceptionが必要です')
+    if args.camera != 'none' and not args.network_interface:
+        p.error('--camera gst/sdk2には--network-interface（Go2に接続したNIC名）が必要です')
     try:
         if args.import_config:
             import_editor_config(args.import_config, args.config)
@@ -180,7 +189,8 @@ def run_ros(args, ros_args, registry, one_request):
         node = create_node_class()(registry, args.live)
         if args.with_perception:
             from perception_monitor import PerceptionMonitor
-            monitor = PerceptionMonitor(node)
+            # YOLOを使う場合は、人の前での停止判定が正常なことも移動の条件にする。
+            monitor = PerceptionMonitor(node, require_guard=args.enable_detector)
             node.perception_ready_reason = monitor.ready_reason
         # Discover before choosing whether to start another navigation/command process.
         until = time.monotonic() + 1
@@ -197,7 +207,11 @@ def run_ros(args, ros_args, registry, one_request):
                 'enable_detector:=' + str(args.enable_detector).lower(),
                 'image_topic:=' + args.image_topic, 'camera_info_topic:=' + args.camera_info_topic,
                 'image_is_rectified:=' + str(args.image_is_rectified).lower(),
-            ] + (['calibration_file:=' + args.calibration_file] if args.calibration_file else []), command=['ros2'])
+                'camera:=' + args.camera, 'rviz:=' + str(args.rviz).lower(),
+                'disable_builtin_avoid:=' + str(not args.keep_builtin_avoid).lower(),
+            ] + (['calibration_file:=' + args.calibration_file] if args.calibration_file else [])
+              + (['network_interface:=' + args.network_interface] if args.network_interface else []),
+                command=['ros2'])
         if args.start_scan:
             if node.count_publishers(args.scan_topic):
                 raise RuntimeError('LaserScanが既に配信されています。--start-scanを外してください')

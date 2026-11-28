@@ -15,6 +15,7 @@ def main():
     parser.add_argument('--state-topic', default='/sportmodestate')
     parser.add_argument('--scan-topic', default='/scan')
     parser.add_argument('--cmd-topic', default='/cmd_vel')
+    parser.add_argument('--hold-topic', default='/navigation/hold', help='trueの間は停止（人の通過待ち）')
     args, ros_args = parser.parse_known_args()
     import rclpy
     from rclpy.node import Node
@@ -32,12 +33,15 @@ def main():
             self.command = (0.,) * 6
             self.cmd_time = self.state_time = self.scan_time = self.active_time = -math.inf
             self.active = self.moving = False
-            self.pub = self.create_publisher(Request, '/api/sport/request', 10) if args.live else None
+            # 障害物担当のobstacle_arbiterが人を検出している間true。最後に受けた値を保つ（途絶時も停止側）。
+            self.hold = False
+            self.pub =self.create_publisher(Request, '/api/sport/request', 10) if args.live else None
             self.status_pub = self.create_publisher(String, '/go2_nav/bridge_status', 10)
             self.create_subscription(Twist, args.cmd_topic, self.on_cmd, 1)
             self.create_subscription(SportModeState, args.state_topic, self.on_state, qos_profile_sensor_data)
             self.create_subscription(LaserScan, args.scan_topic, self.on_scan, qos_profile_sensor_data)
             self.create_subscription(Bool, '/go2_nav/active', self.on_active, 1)
+            self.create_subscription(Bool, args.hold_topic, self.on_hold, 1)
             self.create_timer(.05, self.tick)
             self.create_timer(.25, self.report)
             self.get_logger().info('LIVE: bounded Move bridge' if args.live else 'DRY RUN: no Sport Request publisher')
@@ -61,6 +65,11 @@ def main():
             self.active, self.active_time = bool(msg.data), time.monotonic()
             if not self.active:
                 self.cmd_time = -math.inf
+                self.stop()
+
+        def on_hold(self, msg):
+            self.hold = bool(msg.data)
+            if self.hold:
                 self.stop()
 
         def send(self, api, parameter=None):
@@ -96,12 +105,13 @@ def main():
         def report(self):
             reason = self.readiness()
             self.status_pub.publish(String(data=json.dumps(dict(mode='live' if args.live else 'dry_run',
-                ready=reason is None, reason=reason, moving=self.moving), ensure_ascii=False)))
+                ready=reason is None, reason=reason, moving=self.moving, hold=self.hold), ensure_ascii=False)))
 
         def tick(self):
             cmd = allowed_velocity(time.monotonic(), self.command, self.cmd_time, self.state_time, self.scan_time, self.active_time, self.active)
             # Multiple cmd_vel sources require operator correction, not arbitration here.
-            if self.readiness() is not None:
+            # holdはNav2のgoalを残したまま止める（再開時にすぐ続きから進む）。
+            if self.readiness() is not None or self.hold:
                 cmd = None
             if cmd is None or (abs(cmd[0]) < 1e-5 and abs(cmd[1]) < 1e-5):
                 self.stop()
