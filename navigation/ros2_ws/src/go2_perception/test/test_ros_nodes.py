@@ -293,14 +293,53 @@ def test_detour_requires_blocked_old_and_clear_new_route(guide):
     guide._on_path(old)
     guide._on_path(new)
     guide._tick()
-    assert json.loads(guide._status_pub.messages[-1].data)["avoidance"] == "DETOUR_INFERRED"
+    report = json.loads(guide._status_pub.messages[-1].data)
+    assert report["avoidance"] == "DETOUR_INFERRED"
+    # 迂回の原因は旧経路で最初に塞がれた点(1.5, 0.5)。ロボット(0.5, 0.5)から1m。
+    assert report["detour_obstacle"] == {"x": 1.5, "y": 0.5, "frame_id": "map", "distance_m": 1.0}
+    # 占有が消えた（人が去った等）ら、原因地点も報告しない。
+    grid.data = [0] * 9
+    guide._on_costmap(grid)
+    guide._tick()
+    assert json.loads(guide._status_pub.messages[-1].data)["detour_obstacle"] is None
     status(guide, 4)
     guide._tick()
     assert json.loads(guide._status_pub.messages[-1].data)["avoidance"] == "UNKNOWN"
 
 
+def test_arbiter_holds_for_person_and_announces_events_only_while_navigating():
+    from std_msgs.msg import String
+    from go2_perception.obstacle_arbiter_node import ObstacleArbiter
+    rclpy.init()
+    node = ObstacleArbiter()
+    try:
+        node._event_pub, node._hold_pub, node._status_pub = Recorder(), Recorder(), Recorder()
+        person = {"width": 640, "height": 480, "objects": [
+            {"label": "person", "confidence": 0.9, "bbox": [270, 100, 370, 400]}]}
+        node._receive("navigation_state", String(data='{"navigation": "EXECUTING"}'))
+        node._receive("proximity", String(data='{"status": "OK", "sectors": {"front": {"distance_m": 1.2}}}'))
+        node._receive("detections", String(data=json.dumps(person)))
+        node._tick()
+        assert [m.data for m in node._event_pub.messages] == ["MOVING_OBSTACLE"]
+        assert node._hold_pub.messages[-1].data is True
+        # 映像が途切れても停止を保ち、状態はCAMERA_STALEと報告する。
+        node._received["detections"] -= 10
+        node._received["navigation_state"] = node._received["proximity"] = float("inf")
+        node._tick()
+        assert node._hold_pub.messages[-1].data is True
+        assert json.loads(node._status_pub.messages[-1].data)["status"] == "CAMERA_STALE"
+        node._receive("detections", String(data='{"width": 640, "height": 480, "objects": []}'))
+        node._policy._last_blocking -= 10
+        node._tick()
+        assert [m.data for m in node._event_pub.messages] == ["MOVING_OBSTACLE", "PATH_CLEAR"]
+        assert node._hold_pub.messages[-1].data is False
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
 class FakeModel:
-    def __call__(self, *args, **kwargs):
+    def __call__(self, image, **kwargs):
         class Boxes:
             xyxy = np.array([[220., 100., 420., 300.]])
             cls = np.array([0.])
@@ -310,16 +349,32 @@ class FakeModel:
             names = {0: "chair"}
             boxes = Boxes()
 
+            def plot(self):
+                return np.zeros_like(image)
+
         return [Result()]
 
 
-def test_synchronized_yolo_lidar_to_event_and_continuous_measurements():
+def test_yolo_runs_without_lidar_and_adds_distance_when_inputs_are_ready():
     from go2_perception.object_detector_node import ObjectDetector
     rclpy.init()
     with patch("go2_perception.object_detector_node.YOLO", return_value=FakeModel()):
         node = ObjectDetector()
     try:
         node._event_pub, node._measurement_pub = Recorder(), Recorder()
+        node._detections_pub, node._annotated_pub = Recorder(), Recorder()
+        image = Image()
+        image.header.frame_id, image.header.stamp = "camera_optical", node.get_clock().now().to_msg()
+        image.width, image.height, image.step = 640, 480, 1920
+        image.encoding, image.data = "bgr8", bytes(640 * 480 * 3)
+        # 校正・TF・点群がなくても、検出一覧と注釈画像は出る。
+        node._on_image(image)
+        detections = json.loads(node._detections_pub.messages[-1].data)
+        assert detections["distance_available"] is False
+        assert detections["objects"][0]["label"] == "chair"
+        assert "distance_m" not in detections["objects"][0]
+        assert node._annotated_pub.messages[-1].encoding == "bgr8"
+        assert not node._measurement_pub.messages
         transform = TransformStamped()
         transform.header.frame_id, transform.child_frame_id = "base_link", "camera_optical"
         q = transform.transform.rotation
@@ -329,50 +384,51 @@ def test_synchronized_yolo_lidar_to_event_and_continuous_measurements():
         info.width, info.height, info.header.frame_id = 640, 480, "camera_optical"
         info.k = [500., 0., 320., 0., 500., 240., 0., 0., 1.]
         node._on_info(info)
-        image = Image()
-        image.header.frame_id, image.header.stamp = "camera_optical", node.get_clock().now().to_msg()
-        image.width, image.height, image.step = 640, 480, 1920
-        image.encoding, image.data = "bgr8", bytes(640 * 480 * 3)
-        cloud = point_cloud2.create_cloud_xyz32(
-            Header(stamp=image.header.stamp, frame_id="base_link"), [[1.5, 0., 0.]])
-        node._image_sub.signalMessage(image)
-        node._cloud_sub.signalMessage(cloud)
-        assert json.loads(node._event_pub.messages[-1].data)["distance_m"] == 1.5
+        # Go2の点群headerはPCより先でも、受信時刻が新しければ使う。
+        future = node.get_clock().now().to_msg()
+        future.sec += 2
+        cloud = point_cloud2.create_cloud_xyz32(Header(stamp=future, frame_id="base_link"), [[1.5, 0., 0.]])
+        node._on_cloud(cloud)
         node._last_run = float("-inf")
-        node._on_pair(image, cloud)
+        node._on_image(image)
+        assert json.loads(node._event_pub.messages[-1].data)["distance_m"] == 1.5
+        assert json.loads(node._detections_pub.messages[-1].data)["objects"][0]["distance_m"] == 1.5
+        node._last_run = float("-inf")
+        node._on_image(image)
         assert len(node._event_pub.messages) == 1
         assert len(node._measurement_pub.messages) == 2
         # 標準raw CameraInfoのDと、rectified画像のP/Rの両方に対応する。
         info.distortion_model, info.d = "plumb_bob", [0.01, 0., 0., 0., 0.]
         node._last_run = float("-inf")
-        node._on_pair(image, cloud)
+        node._on_image(image)
         assert len(node._measurement_pub.messages) == 3
         node._rectified = True
         info.r = np.eye(3).ravel().tolist()
         info.p = [500., 0., 320., 0., 0., 500., 240., 0., 0., 0., 1., 0.]
         node._last_run = float("-inf")
-        node._on_pair(image, cloud)
+        node._on_image(image)
         assert len(node._measurement_pub.messages) == 4
         # 未校正で記録したraw bagは、後からYAMLのK/Dを指定して再処理できる。
-        image.header.stamp = node.get_clock().now().to_msg()
-        cloud.header.stamp = image.header.stamp
         node._rectified, node._info = False, None
         node._calibration = ((640, 480), np.asarray(info.k).reshape(3, 3), np.zeros(5))
         node._last_run = float("-inf")
-        node._on_pair(image, cloud)
+        node._on_image(image)
         assert len(node._measurement_pub.messages) == 5
-        image.header.stamp.sec -= 10
+        # 受信から時間が経った点群は使わない。YOLOの検出一覧は出し続ける。
+        node._cloud_received -= 10
         node._last_run = float("-inf")
-        node._on_pair(image, cloud)
+        count = len(node._detections_pub.messages)
+        node._on_image(image)
         assert len(node._measurement_pub.messages) == 5
+        assert len(node._detections_pub.messages) == count + 1
         # Go2の/utlidar/cloudはring(uint16)を含む。Humbleのread_points_numpyでは失敗していた。
-        image.header.stamp = node.get_clock().now().to_msg()
         fields = [PointField(name=n, offset=o, datatype=d, count=1)
                   for n, o, d in [("x", 0, 7), ("y", 4, 7), ("z", 8, 7), ("ring", 12, 4)]]
         go2_cloud = point_cloud2.create_cloud(
             Header(stamp=image.header.stamp, frame_id="base_link"), fields, [(1.5, 0., 0., 3)])
+        node._on_cloud(go2_cloud)
         node._last_run = float("-inf")
-        node._on_pair(image, go2_cloud)
+        node._on_image(image)
         assert len(node._measurement_pub.messages) == 6
         assert json.loads(node._measurement_pub.messages[-1].data)["objects"][0]["distance_m"] == 1.5
     finally:

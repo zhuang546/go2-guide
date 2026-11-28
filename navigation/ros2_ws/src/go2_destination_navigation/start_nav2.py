@@ -17,7 +17,8 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1):
     controller = params['controller_server']['ros__parameters']
     controller.update(use_sim_time=False, controller_frequency=10.0, odom_topic=odom_topic,
                       min_x_velocity_threshold=.001, min_y_velocity_threshold=.001)
-    controller['progress_checker'].update(required_movement_radius=.1, movement_time_allowance=15.0)
+    # 人の通過待ち（/navigation/holdで停止）の間もgoalを中断しないよう30秒まで待つ。
+    controller['progress_checker'].update(required_movement_radius=.1, movement_time_allowance=30.0)
     for name in controller['goal_checker_plugins']:
         controller[name].update(xy_goal_tolerance=.15, yaw_goal_tolerance=.2)
     dwb = controller['FollowPath']

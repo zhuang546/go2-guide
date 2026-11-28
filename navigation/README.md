@@ -6,7 +6,11 @@
 
 | 機能 | 実行ファイル | 概要 |
 |---|---|---|
-| 物体通知 | `object_detector` | カメラ画像をYOLOで認識し、LiDAR点群で距離を求め、前方に現れた物体（例：椅子）をJSONで他ノードへ通知 |
+| 物体通知 | `object_detector` | カメラ画像を常にYOLOで認識して注釈画像を配信し、LiDAR点群で距離が求まれば前方に現れた物体（例：椅子）をJSONで他ノードへ通知 |
+| 人の前で停止 | `obstacle_arbiter` | 人なら停止（hold）して通過を待ち、それ以外はNav2の迂回の手前で案内イベントを出す |
+| カメラ入力 | `gst_camera` / `go2_camera` | GStreamer（マルチキャスト）またはSDK2でGo2前方カメラを`sensor_msgs/Image`にする |
+| 内蔵回避の無効化 | `avoid_switch` | 起動中だけGo2内蔵の障害物回避を無効にし、終了時に元に戻す |
+| カメラ検査 | `navigation/scripts/probe_go2_camera.sh` | 実機接続時に一度だけ、映像の取得方法を自動検査して結果ファイルを作る |
 | 進行方向表示 | `turn_guide` | Nav2の経路とロボットの姿勢から「直進・左折・右折・まもなく到着」を判定し、Topic配信とコンソール表示 |
 | 地図変換 | `build_map` | LiDARでスキャンした教室の点群（PCD）を、Nav2 map_serverが読める2D地図（PGM＋YAML）に変換 |
 
@@ -71,17 +75,34 @@ navigation/
 
 ### object_detector（物体通知）
 
-1. `image`と`cloud`をheader時刻差`sync_slop`以内で組み合わせ、古い測定を除外します。
-   点群をTFで`base_link`へ変換し、床・高すぎる点・遠方・自分の体を除きます。
-2. raw画像はCameraInfoのK/Dで歪み補正します。補正済み画像は`image_is_rectified:=true`でP/Rを使います。
-   最大`max_rate`回/秒のYOLO推論で`labels`に含まれる物体だけを残します。
-3. カメラの回転・並進を使って点群を画像へ投影し、検出枠の上下左右の内側にある最近点の
-   水平距離と方位を求めます。連続結果は`obstacle_measurements`にも配信します。
+1. `image`を受け取るたびに（最大`max_rate`回/秒）YOLOで推論します。カメラ画像だけで動きます。
+   全物体を`detections`（JSON）に、枠と英語ラベルを描いた画像を`detection_image`に配信します。
+2. 校正（CameraInfoのK、または`calibration_file`）・カメラ/LiDARのTF・受信から`cloud_timeout`秒以内の
+   `cloud`が揃ったときだけ、点群を`base_link`へ変換して床・高すぎる点・遠方・自分の体を除き、
+   画像へ投影して検出枠の内側にある最近点の水平距離と方位を各物体に加えます。
+   点群の新しさはGo2のheader時刻ではなく受信時刻で判定します（Go2のheaderはPCより先に進んでいるため）。
+   raw画像はK/Dで歪み補正し、補正済み画像は`image_is_rectified:=true`でP/Rを使います。
+3. 距離が求まった`labels`の物体は`obstacle_measurements`にも配信します。
 4. 距離が`announce_distance`以下、方位が正面から`front_angle_deg`以内、かつ
    同じラベルを`cooldown`秒以内に通知していなければ、`obstacle_event`に1件配信します。
 
-距離を求められない場合（点群がない、古い、枠の方向に点がない）は通知しません。
+距離を求められない場合（未校正、点群がない・古い、枠の方向に点がない）は`obstacle_event`を出しません。
 カメラだけでは物体までの距離が分からず、「近くに現れた」と判断できないためです。
+
+### obstacle_arbiter（人の前で停止・静的障害物の案内）
+
+「人（person）なら止まって待つ、それ以外はNav2の迂回に任せる」を判定します。
+
+- 前方の通路に人がいれば`/navigation/hold`をtrueにし、`/navigation/guide_event`へ`MOVING_OBSTACLE`を出します。
+  `go2_velocity_bridge.py`はholdの間Go2を停止させます（Nav2のgoalは残るので、再開時は続きから進みます）。
+  人が`clear_time`秒いなくなればholdをfalseにして`PATH_CLEAR`を出します。
+- 距離が分かる人はLiDAR距離（前方`stop_distance`以内、左右`corridor_half_width`以内）で判定します。
+  未校正のときは画像中央付近の大きな枠で判定し、LiDARの前方距離が`stop_distance`より遠ければ採用しません。
+- 人以外（YOLOが知らない箱も含む）はNav2のcostmapが迂回します。turn_guideが推定した迂回の原因地点
+  （`navigation_state.detour_obstacle`）に`static_announce_distance`以内まで近づき、近くに人がいなければ
+  `STATIC_OBSTACLE`を1回出します。costmapから占有が消えた地点（人が去った等）は通知しません。
+- イベント名はinteraction（`dialogue.py`の`on_navigation_event`）と同じです。読み上げは
+  [integration/obstacle_voice.py](../integration/README.md)が行います。
 
 ### turn_guide（進行方向表示）
 

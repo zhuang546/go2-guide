@@ -46,7 +46,9 @@ TYPES = {
     "unitree_go/msg/Go2FrontVideoData",
 }
 OUTPUT_TOPICS = {"/navigation/obstacle_event", "/navigation/obstacle_measurements",
-                 "/navigation/navigation_state", "/navigation/turn_direction", "/navigation/proximity"}
+                 "/navigation/navigation_state", "/navigation/turn_direction", "/navigation/proximity",
+                 "/navigation/detections", "/navigation/guide_event", "/navigation/hold",
+                 "/navigation/obstacle_guard", "/navigation/builtin_avoid"}
 
 
 def slug(topic):

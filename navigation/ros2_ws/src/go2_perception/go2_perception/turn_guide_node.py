@@ -1,7 +1,7 @@
 """Nav2 Action・経路・実測Odometryを受動観測し、方向と走行状態を通知する。"""
 
 import json
-from math import isfinite, radians
+from math import hypot, isfinite, radians
 
 from action_msgs.msg import GoalStatusArray
 from geometry_msgs.msg import Twist
@@ -22,7 +22,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from go2_perception.guidance import classify_turn, yaw_from_quaternion
 from go2_perception.navigation_state import (
-    ACTIVE, NavigationState, classify_motion, route_blocked, route_change,
+    ACTIVE, NavigationState, classify_motion, first_blocked, route_blocked, route_change,
 )
 from go2_perception.sport_motion import PoseVelocity, request_velocity
 
@@ -55,6 +55,7 @@ class TurnGuide(Node):
         self._path = self._odom = self._command = self._costmap = None
         self._path_time = self._odom_time = self._cmd_time = self._costmap_time = float("-inf")
         self._detour_until = float("-inf")
+        self._detour_point = None  # 迂回の原因になった旧経路上の最初の占有点(x, y, frame)
         self._route_change = 0.0
         self._behaviors = set()
         self._state = None
@@ -91,7 +92,18 @@ class TurnGuide(Node):
         self._path = None
         self._behaviors.clear()
         self._detour_until = float("-inf")
+        self._detour_point = None
         self._route_change = 0.0
+
+    def _costmap_args(self, frame, now):
+        """経路と同じframeの新しいcostmapをroute_blocked用の引数にする。使えなければNone。"""
+        m = self._costmap
+        if (m is None or now - self._costmap_time > self._nav_timeout
+                or m.header.frame_id != frame or m.info.resolution <= 0):
+            return None
+        p, q = m.info.origin.position, m.info.origin.orientation
+        return (m.data, m.info.width, m.info.height, m.info.resolution, (p.x, p.y),
+                yaw_from_quaternion(q.x, q.y, q.z, q.w))
 
     def _on_status(self, message):
         entries = [(bytes(s.goal_info.goal_id.uuid).hex(),
@@ -168,17 +180,13 @@ class TurnGuide(Node):
                 old = old[int(np.argmin(np.linalg.norm(old - [x, y], axis=1))):]
                 new = new[int(np.argmin(np.linalg.norm(new - [x, y], axis=1))):]
                 self._route_change = route_change(old, new)
-                m = self._costmap
-                if (self._route_change >= self._detour_threshold and m is not None
-                        and now - self._costmap_time <= self._nav_timeout
-                        and m.header.frame_id == message.header.frame_id
-                        and m.info.resolution > 0):
-                    p, q = m.info.origin.position, m.info.origin.orientation
-                    yaw = yaw_from_quaternion(q.x, q.y, q.z, q.w)
-                    args = (m.data, m.info.width, m.info.height,
-                            m.info.resolution, (p.x, p.y), yaw)
-                    if route_blocked(old, *args) and not route_blocked(new, *args):
+                args = self._costmap_args(message.header.frame_id, now)
+                if self._route_change >= self._detour_threshold and args is not None:
+                    blocked = first_blocked(old, *args)
+                    if blocked is not None and not route_blocked(new, *args):
                         self._detour_until = now + self._nav_timeout
+                        self._detour_point = (float(old[blocked][0]), float(old[blocked][1]),
+                                              message.header.frame_id)
             except TransformException:
                 pass  # _tickがTF_UNAVAILABLEを配信する。
         self._path, self._path_time = message, now
@@ -210,6 +218,20 @@ class TurnGuide(Node):
                                               self._arrive_distance)
                 except TransformException:
                     direction = "TF_UNAVAILABLE"
+        detour = None
+        if nav == "EXECUTING" and self._detour_point is not None:
+            x0, y0, frame = self._detour_point
+            args = self._costmap_args(frame, now)
+            if args is not None and not route_blocked([(x0, y0)], *args):
+                # 人が通り過ぎた等でcostmapから消えた占有は、静的障害物として通知しない。
+                self._detour_point = None
+            else:
+                try:
+                    x, y, _ = self._pose(frame)
+                    detour = {"x": round(x0, 3), "y": round(y0, 3), "frame_id": frame,
+                              "distance_m": round(hypot(x - x0, y - y0), 3)}
+                except TransformException:
+                    pass
         motion, velocity, motion_source = "UNKNOWN", None, "unavailable"
         odom_age = None
         if self._odom is not None:
@@ -254,6 +276,7 @@ class TurnGuide(Node):
             "avoidance": "DETOUR_INFERRED" if nav == "EXECUTING" and now < self._detour_until else "UNKNOWN",
             "avoidance_evidence": "changed_path_and_blocked_previous_route" if now < self._detour_until else None,
             "route_change_m": round(self._route_change, 3) if isfinite(self._route_change) else None,
+            "detour_obstacle": detour,
             "feedback": self._nav.feedback,
         }
         self._status_pub.publish(String(data=json.dumps(report, allow_nan=False)))

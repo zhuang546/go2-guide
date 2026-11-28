@@ -72,17 +72,61 @@ QoSはreliable/transient_local/depth 1です。TTSは毎回読み上げず必要
 - `avoidance`はUNKNOWNまたはDETOUR_INFERREDです。新旧経路の横ずれと、最近のglobal costmapの旧経路占有/新経路非占有が根拠です。
   根拠成立後navigation_timeout秒だけ保持します。UNKNOWNは「回避していない」という意味ではありません。
 - `feedback`は同じgoalの最後の残り距離と累積復旧回数です。通信断時はnavigationがNAVIGATION_STALEになります。
+- `detour_obstacle`は迂回の原因と推定した旧経路上の最初の占有点`{"x","y","frame_id","distance_m"}`、またはnullです。
+  `distance_m`はロボットからの直線距離です。global costmapでその点の占有が消えたら（人が去った等）nullに戻します。
 
 ### `/navigation/obstacle_measurements`（std_msgs/msg/String、JSON、最大max_rate Hz）
 
 通知距離・cooldownで間引く前の距離計算結果です。物体がない推論フレームではobjectsは空配列です。
-画像/点群/校正/TFが成立せず推論しなかったフレームは配信しません。
+点群/校正/TFが成立せず距離を計算しなかったフレームは配信しません。
+`sync_delta_sec`はheader時刻の差（Go2のクロックずれを含む参考値）、`cloud_receive_age_sec`は点群の受信からの経過です。
 
 ```json
-{"stamp_sec":123.0,"cloud_stamp_sec":123.02,"sync_delta_sec":0.02,"frame_id":"base_link","objects":[{"label":"chair","confidence":0.9,"distance_m":1.5,"bearing_deg":0.0,"side":"FRONT"}]}
+{"stamp_sec":123.0,"cloud_stamp_sec":123.02,"sync_delta_sec":0.02,"cloud_receive_age_sec":0.05,"frame_id":"base_link","objects":[{"label":"chair","confidence":0.9,"distance_m":1.5,"bearing_deg":0.0,"side":"FRONT"}]}
 ```
 
 `distance_check`はこのTopicと巻尺の基準距離を比較します。手順はMANUAL.mdにあります。
+
+### `/navigation/detections`（std_msgs/String、JSON、最大max_rate Hz）
+
+YOLOの推論ごとに全物体を配信します。カメラ画像だけで出ます。距離が求まった物体だけ`distance_m`・`bearing_deg`・`side`を持ちます。
+`bbox`は推論に使った画像（歪み補正後）の画素`[x1, y1, x2, y2]`です。
+
+```json
+{"stamp_sec":123.0,"frame_id":"go2_camera_optical_frame","width":1280,"height":720,"distance_available":false,"objects":[{"label":"person","confidence":0.88,"bbox":[500.0,120.0,700.0,690.0]}]}
+```
+
+### `/navigation/detection_image`（sensor_msgs/Image、bgr8、reliable depth 2）
+
+枠と英語のCOCOラベルを描いた画像です。RVizのImage表示（`rviz/go2_demo.rviz`）や`rqt_image_view`で見ます。
+
+### `/navigation/guide_event`（std_msgs/String、イベント名のみ）
+
+`obstacle_arbiter`が出す案内イベントです。値はinteractionの`DialogueController.on_navigation_event`と同じ語彙です。
+NavigateToPoseがEXECUTINGの間だけ出します。
+
+| 値 | 条件 | 読み上げ（interactionのMESSAGES、en） |
+|---|---|---|
+| `MOVING_OBSTACLE` | 前方の通路に人がいて停止した | Someone is passing. Please stop and wait. |
+| `PATH_CLEAR` | 人が`clear_time`秒いなくなり再開した | Let's continue. |
+| `STATIC_OBSTACLE` | 人以外の障害物による迂回地点に`static_announce_distance`以内まで近づいた | There's an obstacle ahead. Please go around it carefully. |
+
+### `/navigation/hold`（std_msgs/Bool、5Hz）
+
+trueの間、`go2_velocity_bridge.py`はGo2を停止させます（Nav2のgoalは取り消しません）。
+bridgeは最後に受けた値を保つので、arbiterが止まってもhold中なら停止のままです。
+Nav2のprogress checkerは`movement_time_allowance=30`秒なので、30秒を超えて待つとgoalは失敗になります。
+
+### `/navigation/obstacle_guard`（std_msgs/String、JSON、5Hz、transient_local）
+
+`status`はOK/NO_DATA/CAMERA_STALEです。CAMERA_STALEでも停止中なら停止を保ちます。
+`navigate.py --enable-detector`では、statusがOKでない間は目的地を受け付けず、移動中なら取り消します。
+
+### `/navigation/builtin_avoid`（std_msgs/String、JSON、transient_local）
+
+`avoid_switch`の状態（WAITING_RESPONSE/DISABLING/DISABLED/ERROR/UNAVAILABLE、original_enable、current_enable）です。
+unitree_sdk2_pythonの`go2/obstacles_avoid`と同じAPI（SwitchSet=1001 `{"enable": false}`、SwitchGet=1002）を
+`/api/obstacles_avoid/request`へ送ります。終了時は起動前に有効だった場合だけ有効に戻します。
 
 ## 2. 入力
 
@@ -200,7 +244,10 @@ local_costmap:
 
 ## 5. 未決定の事項
 
-- Go2のカメラ画像をROSに流す方法（SDKを別プロセスにするか、`/frontvideostream`を復号するか）、カメラの校正、取付位置（TF）
+- Go2のカメラ画像をROSに流す方法。`navigation/scripts/probe_go2_camera.sh`の結果で確定する
+  （GStreamerマルチキャスト／`/frontvideostream`／SDK2／WebRTC）。カメラの校正、取付位置（TF）
+- `obstacle_arbiter`の画像のみの判定値（`center_fraction`、`min_height_ratio`）は実機映像で未調整
+- `/api/obstacles_avoid/request`が授業のunitree_ros2で受け付けられるか（実機で未確認）
 - カメラの`base_link`からの取付位置の実測（LiDARはGo2内部の値を上に記録。物理的な実測は未実施）
 - `base_link`→`utlidar_lidar`のstatic TFと`odom`→`base_link`のTFを誰が配信するか（Go2は`/tf`を配信しない）
 - costmapの高さの値は静止時の1回分の測定から決めたもの。`odom`の原点が起動ごとに同じかは未確認

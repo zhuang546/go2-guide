@@ -1,0 +1,101 @@
+"""YOLO検出・LiDAR近接・Nav2観測から「人なら停止して待つ、それ以外は迂回を案内」を決めるROS 2ノード。
+
+入力：detections（object_detectorのJSON）、proximity（lidar_proximityのJSON）、
+navigation_state（turn_guideのJSON。navigationとdetour_obstacleを使う）。
+出力：guide_event（std_msgs/String。STATIC_OBSTACLE / MOVING_OBSTACLE / PATH_CLEAR）、
+hold（std_msgs/Bool。trueの間はgo2_velocity_bridgeが停止する）、obstacle_guard（JSON状態）。
+速度指令は直接送らない。
+"""
+
+from dataclasses import fields
+import json
+from time import monotonic
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import Bool, String
+
+from go2_perception.obstacle_policy import GuardConfig, ObstaclePolicy, assess
+
+INPUTS = ("detections", "proximity", "navigation_state")
+
+
+class ObstacleArbiter(Node):
+    def __init__(self):
+        super().__init__("obstacle_arbiter")
+
+        def p(name, default):
+            return self.declare_parameter(name, default).value
+
+        defaults = GuardConfig()
+        self._config = GuardConfig(**{f.name: float(p(f.name, getattr(defaults, f.name)))
+                                      for f in fields(GuardConfig)})
+        self._labels = set(p("dynamic_labels", ["person"]))
+        self._detection_timeout = p("detection_timeout", 1.0)
+        self._input_timeout = p("input_timeout", 1.0)
+        self._policy = ObstaclePolicy(self._config)
+        self._data = {name: None for name in INPUTS}
+        self._received = {name: float("-inf") for name in INPUTS}
+        self._event_pub = self.create_publisher(String, "guide_event", 10)
+        self._hold_pub = self.create_publisher(Bool, "hold", 10)
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._status_pub = self.create_publisher(String, "obstacle_guard", latched)
+        for name in INPUTS:
+            self.create_subscription(String, name, lambda m, name=name: self._receive(name, m), 10)
+        self.create_timer(1.0 / p("rate", 5.0), self._tick)
+        self.get_logger().info("人の前で停止・静的障害物の迂回案内を開始しました。")
+
+    def _receive(self, name, message):
+        try:
+            data = json.loads(message.data)
+        except (TypeError, ValueError):
+            return
+        if isinstance(data, dict):
+            self._data[name], self._received[name] = data, monotonic()
+
+    def _fresh(self, name, now, timeout):
+        return self._data[name] if now - self._received[name] <= timeout else None
+
+    def _tick(self):
+        now = monotonic()
+        detections = self._fresh("detections", now, self._detection_timeout)
+        proximity = self._fresh("proximity", now, self._input_timeout)
+        navigation = self._fresh("navigation_state", now, self._input_timeout)
+        front = None
+        if proximity is not None and proximity.get("status") == "OK":
+            front = ((proximity.get("sectors") or {}).get("front") or {}).get("distance_m")
+        if detections is None:
+            # 映像が途切れても、停止中なら停止を保つ（人がまだいるかもしれない）。
+            status = "NO_DATA" if self._received["detections"] == float("-inf") else "CAMERA_STALE"
+            blocking, nearby = self._policy.blocked, False
+        else:
+            status = "OK"
+            blocking, nearby = assess(detections, self._labels, front, self._config)
+        executing = navigation is not None and navigation.get("navigation") == "EXECUTING"
+        obstacle = navigation.get("detour_obstacle") if navigation is not None else None
+        detour = None
+        if isinstance(obstacle, dict) and obstacle.get("distance_m") is not None:
+            detour = (obstacle["x"], obstacle["y"], obstacle["distance_m"])
+        for event in self._policy.update(now, executing, blocking, nearby, detour):
+            self._event_pub.publish(String(data=event))
+            self.get_logger().info(f"案内イベント：{event}")
+        self._hold_pub.publish(Bool(data=self._policy.blocked))
+        self._status_pub.publish(String(data=json.dumps({
+            "status": status, "hold": self._policy.blocked, "person_blocking": blocking,
+            "person_near": nearby, "lidar_front_m": front, "navigation_executing": executing,
+            "detour_obstacle": obstacle if isinstance(obstacle, dict) else None,
+        })))
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = ObstacleArbiter()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

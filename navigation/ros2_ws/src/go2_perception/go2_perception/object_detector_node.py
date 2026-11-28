@@ -1,8 +1,14 @@
-"""カメラ画像のYOLO検出とLiDAR点群の距離を組み合わせ、前方に現れた物体を通知するROS 2ノード。
+"""カメラ画像を常にYOLOで認識し、注釈付き画像と検出一覧を配信するROS 2ノード。
 
-入力：image（sensor_msgs/Image、rgb8/bgr8）、camera_info（sensor_msgs/CameraInfo）、
-cloud（sensor_msgs/PointCloud2）。出力：obstacle_event（std_msgs/String、JSON）。
-音声化は行わない。文の生成と読み上げはinteraction担当のノードが行う。
+入力：image（sensor_msgs/Image、rgb8/bgr8）。任意入力：camera_info（sensor_msgs/CameraInfo）、
+cloud（sensor_msgs/PointCloud2）。
+出力：detection_image（枠とラベルを描いたImage）、detections（JSON、全物体）、
+obstacle_measurements（JSON、距離が求まったフレームのみ）、obstacle_event（JSON、前方に現れた物体）。
+
+YOLOと表示はカメラ画像だけで動く。校正済みの内部パラメーター・カメラ/LiDARのTF・新しい点群が
+揃ったときだけ、物体へLiDAR距離と方位を加える。点群の新しさはGo2のheader時刻ではなく
+PCでの受信時刻で判定する（Go2のheaderはPCより0.2〜1.8秒先だった：2026-11-18）。
+音声化は行わない。
 """
 
 import json
@@ -11,10 +17,9 @@ from time import monotonic
 
 import cv2
 import numpy as np
-from message_filters import ApproximateTimeSynchronizer, Subscriber
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from std_msgs.msg import String
@@ -46,8 +51,9 @@ class ObjectDetector(Node):
         self._confidence = param("confidence", 0.5)
         self._labels = set(param("labels", DEFAULT_LABELS))
         self._period = 1.0 / param("max_rate", 5.0)
+        self._image_size = param("image_size", 640)
+        self._annotate = param("publish_annotated", True)
         self._cloud_timeout = param("cloud_timeout", 0.5)
-        self._sync_slop = param("sync_slop", 0.1)
         self._rectified = param("image_is_rectified", False)
         calibration_file = param("calibration_file", "")
         self._calibration = load_calibration(calibration_file) if calibration_file else None
@@ -66,18 +72,18 @@ class ObjectDetector(Node):
         self._model = YOLO(param("model", "yolo11n.pt"))
 
         self._info = None
+        self._cloud, self._cloud_received = None, float("-inf")
         self._last_run = float("-inf")
         self._tf_buffer = Buffer()
         self._tf_listener = TransformListener(self._tf_buffer, self)
         self._event_pub = self.create_publisher(String, "obstacle_event", 10)
         self._measurement_pub = self.create_publisher(String, "obstacle_measurements", 10)
-        self.create_subscription(
-            CameraInfo, "camera_info", self._on_info, qos_profile_sensor_data)
-        self._cloud_sub = Subscriber(self, PointCloud2, "cloud", qos_profile=qos_profile_sensor_data)
-        self._image_sub = Subscriber(self, Image, "image", qos_profile=qos_profile_sensor_data)
-        self._sync = ApproximateTimeSynchronizer(
-            [self._image_sub, self._cloud_sub], queue_size=20, slop=self._sync_slop)
-        self._sync.registerCallback(self._on_pair)
+        self._detections_pub = self.create_publisher(String, "detections", 10)
+        # RViz/rqt_image_viewのどちらのQoS設定でも受信できるようreliableで配信する。
+        self._annotated_pub = self.create_publisher(Image, "detection_image", QoSProfile(depth=2))
+        self.create_subscription(CameraInfo, "camera_info", self._on_info, qos_profile_sensor_data)
+        self.create_subscription(PointCloud2, "cloud", self._on_cloud, qos_profile_sensor_data)
+        self.create_subscription(Image, "image", self._on_image, qos_profile_sensor_data)
         self.get_logger().info("物体検出を開始しました。")
 
     def _pose_in_base(self, frame):
@@ -99,34 +105,65 @@ class ObjectDetector(Node):
     def _on_info(self, message):
         self._info = message
 
-    def _on_pair(self, message, cloud):
-        now = monotonic()
+    def _on_cloud(self, message):
+        self._cloud, self._cloud_received = message, monotonic()
+
+    def _camera_model(self, message):
+        """距離計算用の(K, 歪み係数またはNone, 光学系の追加回転)。校正がなければNone。
+
+        NoneでもYOLOと表示は続ける（距離だけを付けない）。
+        """
         if self._calibration:
             size, k, d = self._calibration
-            info = CameraInfo()
-            info.width, info.height = size
-            info.header = message.header
-            info.k = k.ravel().tolist()
-            info.d = d.tolist()
-            info.distortion_model = "rational_polynomial" if len(d) > 5 else "plumb_bob"
-            self._info = info
-        # 推論は重いので最大max_rate回/秒に間引く。
-        if now - self._last_run < self._period or self._info is None:
-            return
-        self._last_run = now
-        image_stamp = Time.from_msg(message.header.stamp).nanoseconds / 1e9
-        cloud_stamp = Time.from_msg(cloud.header.stamp).nanoseconds / 1e9
-        ros_now = self.get_clock().now().nanoseconds / 1e9
-        if not all(0 <= ros_now - stamp <= self._cloud_timeout
-                   for stamp in (image_stamp, cloud_stamp)):
-            self.get_logger().warn("画像または点群の測定時刻が古い/未来です。", throttle_duration_sec=5.0)
-            return
-        if (self._info.width != message.width or self._info.height != message.height
-                or self._info.header.frame_id != message.header.frame_id
-                or self._info.k[0] <= 0 or self._info.k[4] <= 0):
+            if size != (message.width, message.height):
+                self.get_logger().warn("画像と校正YAMLの解像度が違います。", throttle_duration_sec=5.0)
+                return None
+            return k, (d if np.any(np.abs(d) > 1e-9) else None), np.eye(3)
+        info = self._info
+        if info is None:
+            return None
+        if (info.width != message.width or info.height != message.height
+                or info.header.frame_id != message.header.frame_id
+                or info.k[0] <= 0 or info.k[4] <= 0):
             self.get_logger().warn(
-                "画像と同じ解像度/frameの校正済みCameraInfoが必要です。",
-                throttle_duration_sec=5.0)
+                "距離計算には画像と同じ解像度/frameの校正済みCameraInfoが必要です。",
+                throttle_duration_sec=10.0)
+            return None
+        if self._rectified:
+            projection = np.asarray(info.p).reshape(3, 4)
+            rectification = np.asarray(info.r).reshape(3, 3)
+            if (projection[0, 0] <= 0 or projection[1, 1] <= 0
+                    or not np.allclose(rectification @ rectification.T, np.eye(3), atol=1e-5)):
+                self.get_logger().warn("補正済み画像には有効なCameraInfo.P/Rが必要です。", throttle_duration_sec=5.0)
+                return None
+            return projection[:, :3], None, rectification.T
+        d = np.asarray(info.d, dtype=float)
+        if np.any(np.abs(d) > 1e-9):
+            if info.distortion_model not in ("plumb_bob", "rational_polynomial"):
+                self.get_logger().warn("未対応の歪みモデルです。", throttle_duration_sec=5.0)
+                return None
+            return np.asarray(info.k).reshape(3, 3), d, np.eye(3)
+        return np.asarray(info.k).reshape(3, 3), None, np.eye(3)
+
+    def _fusion(self, message, model):
+        """(K, カメラ回転, カメラ並進, base_frameの障害物点群)。距離を付けられなければNone。"""
+        if model is None or self._cloud is None:
+            return None
+        if monotonic() - self._cloud_received > self._cloud_timeout:
+            self.get_logger().warn("点群が古いため距離を付けません。", throttle_duration_sec=5.0)
+            return None
+        camera = self._pose_in_base(message.header.frame_id)
+        lidar = self._pose_in_base(self._cloud.header.frame_id)
+        if camera is None or lidar is None:
+            return None
+        k, _, extra_rotation = model
+        points = crop_obstacles(transform_points(read_xyz(self._cloud), *lidar), **self._crop)
+        return k, camera[0] @ extra_rotation, camera[1], points
+
+    def _on_image(self, message):
+        now = monotonic()
+        # 推論は重いので最大max_rate回/秒に間引く。
+        if now - self._last_run < self._period:
             return
         image = image_to_bgr(message.encoding, message.height, message.width,
                              message.step, message.data)
@@ -135,57 +172,59 @@ class ObjectDetector(Node):
                 f"未対応の画像です（encoding={message.encoding}）。rgb8/bgr8のみ対応します。",
                 throttle_duration_sec=5.0)
             return
-        pose = self._pose_in_base(message.header.frame_id)
-        if pose is None:
-            return
-        k = np.asarray(self._info.k).reshape(3, 3)
-        rotation = pose[0]
-        if self._rectified:
-            projection = np.asarray(self._info.p).reshape(3, 4)
-            rectification = np.asarray(self._info.r).reshape(3, 3)
-            if (projection[0, 0] <= 0 or projection[1, 1] <= 0
-                    or not np.allclose(rectification @ rectification.T, np.eye(3), atol=1e-5)):
-                self.get_logger().warn("補正済み画像には有効なCameraInfo.P/Rが必要です。", throttle_duration_sec=5.0)
-                return
-            k = projection[:, :3]
-            rotation = rotation @ rectification.T
-        elif any(abs(d) > 1e-9 for d in self._info.d):
-            if self._info.distortion_model not in ("plumb_bob", "rational_polynomial"):
-                self.get_logger().warn("未対応の歪みモデルです。", throttle_duration_sec=5.0)
-                return
-            image = cv2.undistort(image, k, np.asarray(self._info.d), None, k)
-        lidar_pose = self._pose_in_base(cloud.header.frame_id)
-        if lidar_pose is None:
-            return
-        xyz = read_xyz(cloud)
-        points = crop_obstacles(transform_points(xyz, *lidar_pose), **self._crop)
-
-        result = self._model(image, conf=self._confidence, verbose=False)[0]
+        self._last_run = now
+        model = self._camera_model(message)
+        if model is not None and model[1] is not None:
+            image = cv2.undistort(image, model[0], model[1], None, model[0])
+        result = self._model(image, conf=self._confidence, imgsz=self._image_size, verbose=False)[0]
         boxes = result.boxes
-        measurements = []
-        for box, cls, score in zip(boxes.xyxy.tolist(), boxes.cls.tolist(),
-                                   boxes.conf.tolist()):
-            label = result.names[int(cls)]
-            if label not in self._labels:
-                continue
-            distance, bearing = locate_box(box, k.ravel(), rotation, points, pose[1])
-            if distance is not None:
-                measurement = make_event(label, score, distance, bearing)
+        found = [(box, result.names[int(cls)], float(score)) for box, cls, score in
+                 zip(boxes.xyxy.tolist(), boxes.cls.tolist(), boxes.conf.tolist())]
+        objects = [{"label": label, "confidence": round(score, 2),
+                    "bbox": [round(float(v), 1) for v in box]} for box, label, score in found]
+        fusion = self._fusion(message, model)
+        image_stamp = Time.from_msg(message.header.stamp).nanoseconds / 1e9
+        if fusion is not None:
+            k, rotation, translation, points = fusion
+            measurements = []
+            for obj, (box, label, score) in zip(objects, found):
+                distance, bearing = locate_box(box, k.ravel(), rotation, points, translation)
+                if distance is None:
+                    continue
+                event = make_event(label, score, distance, bearing)
+                obj.update(distance_m=event["distance_m"], bearing_deg=event["bearing_deg"],
+                           side=event["side"])
+                if label not in self._labels:
+                    continue
                 # 精度評価は通知距離・cooldownによる間引き前の結果を使う。
-                measurements.append(measurement)
-            # allow()は通知時刻を記録するので、他の条件を満たした後に最後に呼ぶ。
-            if (distance is None or distance > self._announce_distance
-                    or abs(bearing) > self._front_angle
-                    or not self._gate.allow(label, now)):
-                continue
-            event = make_event(label, score, distance, bearing)
-            self._event_pub.publish(String(data=json.dumps(event)))
-            self.get_logger().info(f"障害物を通知：{event}")
-        self._measurement_pub.publish(String(data=json.dumps({
-            "stamp_sec": image_stamp, "cloud_stamp_sec": cloud_stamp,
-            "sync_delta_sec": abs(image_stamp - cloud_stamp),
-            "frame_id": self._base_frame, "objects": measurements,
+                measurements.append(event)
+                # allow()は通知時刻を記録するので、他の条件を満たした後に最後に呼ぶ。
+                if (distance > self._announce_distance or abs(bearing) > self._front_angle
+                        or not self._gate.allow(label, now)):
+                    continue
+                self._event_pub.publish(String(data=json.dumps(event)))
+                self.get_logger().info(f"障害物を通知：{event}")
+            cloud_stamp = Time.from_msg(self._cloud.header.stamp).nanoseconds / 1e9
+            self._measurement_pub.publish(String(data=json.dumps({
+                "stamp_sec": image_stamp, "cloud_stamp_sec": cloud_stamp,
+                "sync_delta_sec": abs(image_stamp - cloud_stamp),
+                "cloud_receive_age_sec": round(now - self._cloud_received, 3),
+                "frame_id": self._base_frame, "objects": measurements,
+            })))
+        self._detections_pub.publish(String(data=json.dumps({
+            "stamp_sec": image_stamp, "frame_id": message.header.frame_id,
+            "width": message.width, "height": message.height,
+            "distance_available": fusion is not None, "objects": objects,
         })))
+        if self._annotate:
+            # Results.plot()は枠と英語のCOCOラベルを描いたBGR配列を返す。
+            plotted = np.ascontiguousarray(result.plot())
+            out = Image()
+            out.header = message.header
+            out.height, out.width = plotted.shape[:2]
+            out.encoding, out.step = "bgr8", plotted.shape[1] * 3
+            out.data = plotted.tobytes()
+            self._annotated_pub.publish(out)
 
 
 def main(args=None):
