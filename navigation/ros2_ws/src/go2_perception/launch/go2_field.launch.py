@@ -1,4 +1,8 @@
-"""収集済みGo2の設定で、LiDAR・実測運動を検査する。Nav2/駆動は起動しない。"""
+"""収集済みGo2の設定で、LiDAR近接・実測運動・（任意で）カメラ・YOLO・人の前での停止判定を起動する。
+
+Nav2と速度指令は起動しない。停止はobstacle_arbiterの/navigation/holdをgo2_velocity_bridgeが受けて行う。
+disable_builtin_avoid:=trueのときだけ、起動中はGo2内蔵の障害物回避を無効にし、終了時に戻す。
+"""
 
 from pathlib import Path
 
@@ -6,7 +10,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 import yaml
 
@@ -24,6 +28,10 @@ def generate_launch_description():
                            profile["translation_m"] + profile["quaternion_xyzw"]):
         transform_args += ["--" + name, str(value)]
     transform_args += ["--frame-id", profile["base_frame"], "--child-frame-id", profile["lidar_frame"]]
+
+    def camera_is(kind):
+        return IfCondition(PythonExpression(["'", arg("camera"), "' == '" + kind + "'"]))
+
     return LaunchDescription([
         DeclareLaunchArgument("use_sim_time", default_value="false"),
         DeclareLaunchArgument("publish_lidar_tf", default_value="true"),
@@ -32,10 +40,20 @@ def generate_launch_description():
         DeclareLaunchArgument("cmd_vel_topic", default_value="/cmd_vel"),
         DeclareLaunchArgument("state_topic", default_value="/sportmodestate"),
         DeclareLaunchArgument("enable_detector", default_value="false"),
+        DeclareLaunchArgument("enable_guard", default_value=arg("enable_detector"),
+                              description="人の前での停止・障害物案内（既定はenable_detectorと同じ）"),
+        DeclareLaunchArgument("camera", default_value="none",
+                              description="none（既存Topic）/ gst（GStreamer）/ sdk2（unitree_sdk2py）"),
+        DeclareLaunchArgument("network_interface", default_value="",
+                              description="Go2に接続したNIC名（gst/sdk2で使用）"),
+        DeclareLaunchArgument("gst_pipeline", default_value="",
+                              description="空なら既定のマルチキャストH.264。probe結果のpipelineを指定可"),
         DeclareLaunchArgument("image_topic", default_value="/camera/image_raw"),
         DeclareLaunchArgument("camera_info_topic", default_value="/camera/camera_info"),
         DeclareLaunchArgument("calibration_file", default_value=""),
         DeclareLaunchArgument("image_is_rectified", default_value="false"),
+        DeclareLaunchArgument("disable_builtin_avoid", default_value="false"),
+        DeclareLaunchArgument("rviz", default_value="false"),
         Node(package="tf2_ros", executable="static_transform_publisher", name="go2_recorded_lidar_tf",
              arguments=transform_args, condition=IfCondition(arg("publish_lidar_tf")),
              parameters=[{"use_sim_time": arg("use_sim_time")}]),
@@ -47,10 +65,23 @@ def generate_launch_description():
                                   "sport_state_topic": arg("state_topic")}],
              remappings=[("odom", arg("odom_topic")), ("plan", "/plan"), ("cmd_vel", arg("cmd_vel_topic")),
                          ("costmap", "/global_costmap/costmap"), ("behavior_tree_log", "/behavior_tree_log")]),
+        Node(package="go2_perception", executable="gst_camera", namespace="navigation", output="screen",
+             condition=camera_is("gst"), parameters=[config, {
+                 "network_interface": arg("network_interface"), "pipeline": arg("gst_pipeline")}],
+             remappings=[("image", arg("image_topic"))]),
+        Node(package="go2_perception", executable="go2_camera", namespace="navigation", output="screen",
+             condition=camera_is("sdk2"), parameters=[{"network_interface": arg("network_interface")}],
+             remappings=[("image", arg("image_topic")), ("camera_info", arg("camera_info_topic"))]),
         Node(package="go2_perception", executable="object_detector", namespace="navigation", output="screen",
              condition=IfCondition(arg("enable_detector")), parameters=[config, {
                  "use_sim_time": arg("use_sim_time"), "calibration_file": arg("calibration_file"),
                  "image_is_rectified": arg("image_is_rectified")}],
              remappings=[("cloud", arg("cloud_topic")), ("image", arg("image_topic")),
                          ("camera_info", arg("camera_info_topic"))]),
+        Node(package="go2_perception", executable="obstacle_arbiter", namespace="navigation", output="screen",
+             condition=IfCondition(arg("enable_guard")), parameters=[config]),
+        Node(package="go2_perception", executable="avoid_switch", namespace="navigation", output="screen",
+             condition=IfCondition(arg("disable_builtin_avoid"))),
+        Node(package="rviz2", executable="rviz2", output="screen", condition=IfCondition(arg("rviz")),
+             arguments=["-d", str(share / "rviz/go2_demo.rviz")]),
     ])

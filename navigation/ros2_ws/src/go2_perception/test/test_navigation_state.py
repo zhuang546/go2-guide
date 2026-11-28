@@ -5,7 +5,7 @@ from math import pi
 import numpy as np
 
 from go2_perception.navigation_state import (
-    NavigationState, classify_motion, route_blocked, route_change,
+    NavigationState, classify_motion, first_blocked, route_blocked, route_change,
 )
 
 
@@ -53,6 +53,16 @@ def test_replanning_alone_is_not_obstacle_evidence():
     cells[0, 1] = -1
     assert not route_blocked(old, *args)
     assert not route_blocked([(-1, -1)], *args)
+
+
+def test_first_blocked_point_is_nearest_along_path_and_ignores_outside_cells():
+    cells = np.zeros((1, 5), dtype=int)
+    cells[0, 2] = cells[0, 4] = 100
+    args = (cells.ravel(), 5, 1, 1.0, (0, 0), 0)
+    path = [(-1.5, 0.5), (0.5, 0.5), (2.5, 0.5), (4.5, 0.5)]
+    assert first_blocked(path, *args) == 2
+    assert first_blocked(path[:2], *args) is None
+    assert first_blocked([], *args) is None
 
 
 def test_rotated_costmap_origin():

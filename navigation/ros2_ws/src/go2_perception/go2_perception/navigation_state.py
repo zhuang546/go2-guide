@@ -70,15 +70,22 @@ def route_change(previous, current):
     return float(np.linalg.norm(new[:, None] - old[None, :], axis=2).min(axis=1).max())
 
 
-def route_blocked(path, data, width, height, resolution, origin, yaw):
-    """旧経路上にcostmapの致命的占有(99/100)があるか。未知セルは根拠にしない。"""
+def first_blocked(path, data, width, height, resolution, origin, yaw):
+    """経路上で最初にcostmapの致命的占有(99/100)に入る点の番号。なければNone。未知セルは根拠にしない。"""
     path = np.asarray(path, dtype=float).reshape(-1, 2)
     if not len(path):
-        return False
+        return None
     delta = path - np.asarray(origin)
     local = delta @ np.array([[cos(yaw), -sin(yaw)], [sin(yaw), cos(yaw)]])
     cells = np.floor(local / resolution).astype(int)
     valid = ((cells[:, 0] >= 0) & (cells[:, 0] < width)
              & (cells[:, 1] >= 0) & (cells[:, 1] < height))
-    cells = cells[valid]
-    return bool((np.asarray(data)[cells[:, 1] * width + cells[:, 0]] >= 99).any())
+    lethal = np.zeros(len(path), dtype=bool)
+    lethal[valid] = np.asarray(data)[cells[valid, 1] * width + cells[valid, 0]] >= 99
+    hits = np.flatnonzero(lethal)
+    return int(hits[0]) if len(hits) else None
+
+
+def route_blocked(path, data, width, height, resolution, origin, yaw):
+    """旧経路上にcostmapの致命的占有(99/100)があるか。未知セルは根拠にしない。"""
+    return first_blocked(path, data, width, height, resolution, origin, yaw) is not None

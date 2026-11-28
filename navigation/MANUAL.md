@@ -1,5 +1,57 @@
 # 実行・実機データ収集マニュアル
 
+## 0. カメラ・YOLO表示・人の前での停止デモ
+
+### 0-1. 最初の実機接続で一度だけ：カメラ検査
+
+有線LAN接続（`bash scripts/go2_connect_parallels.sh`）の後、リポジトリのルートで実行します。
+移動指令や設定変更は送りません（内蔵障害物回避は状態を読むだけです）。約1分で終わります。
+
+```bash
+# GStreamer検査に必要なaptパッケージ（未導入なら一度だけ）
+sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+  gstreamer1.0-libav python3-gi gir1.2-gst-plugins-base-1.0
+bash navigation/scripts/probe_go2_camera.sh --nic enx00e04c6803d9
+# WebRTC映像も試す場合（interaction/go2_voice/.envが必要。スマホアプリ等のWebRTC接続は切る）
+bash navigation/scripts/probe_go2_camera.sh --nic enx00e04c6803d9 --webrtc
+```
+
+最後に表示される`推奨設定`と`navigation/bags/camera_probe_*.tar.gz`を確認します。
+推奨がGo2FrontVideoData/SDK別プロセス/WebRTCの場合は追加実装が必要なので、`.tar.gz`を開発担当へ渡します。
+同じ結果にVMでのYOLO速度（imgsz 640/480/320）も入るので、遅ければ`perception.yaml`の`image_size`を下げます。
+
+### 0-2. 映像とYOLOだけを確認（Nav2なし）
+
+```bash
+source /opt/ros/humble/setup.bash && source ~/unitree_ros2/setup.sh
+source navigation/.venv/bin/activate && source navigation/ros2_ws/install/setup.bash
+ros2 launch go2_perception go2_field.launch.py enable_detector:=true camera:=gst \
+  network_interface:=enx00e04c6803d9 rviz:=true
+```
+
+RVizのDetectionImageに枠とラベル（person、chair、dining tableなど英語）が出れば成功です。
+`camera:=gst`は検査の推奨に合わせて`sdk2`や`none image_topic:=/xxx`に変えます。
+`ros2 topic echo /navigation/obstacle_guard`で、前に立つとholdがtrueになることを確認できます。
+
+### 0-3. 目的地案内と組み合わせる
+
+```bash
+bash navigation/scripts/test_go2_navigation.sh --goal C03 --enable-detector \
+  --camera gst --network-interface enx00e04c6803d9 --rviz
+```
+
+`--with-perception`の統合起動では、起動中だけGo2内蔵の障害物回避を無効にし、終了時に元へ戻します
+（`--keep-builtin-avoid`で無効化しません）。`--enable-detector`では停止判定（`/navigation/obstacle_guard`）が
+OKでない間は目的地を受け付けず、移動中なら取り消します。人の前ではholdでGo2が止まり、
+Nav2のgoalは残るので、人がいなくなれば続きから進みます（30秒を超えるとNav2がgoalを失敗にします）。
+実機を動かすときは従来どおり`--live --map-verified`を追加します。
+
+案内の読み上げは別の端末で起動します（手順は[integration/README.md](../integration/README.md)）。
+
+```bash
+bash integration/run_obstacle_voice.sh run --lang ja
+```
+
 ## 目的地・障害物通知の統合実機テスト
 
 `test_go2_navigation.sh`は目的地担当の`navigate.py`と障害物担当の

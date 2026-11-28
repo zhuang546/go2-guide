@@ -13,7 +13,6 @@
   <exec_depend>nav2_msgs</exec_depend>
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
-  <exec_depend>message_filters</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rosidl_runtime_py</exec_depend>
@@ -27,7 +26,9 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>rviz2</exec_depend>
   <!-- ultralyticsはrosdepではなくnavigation/requirements.txtでpipから導入する。 -->
+  <!-- gst_cameraのPyGObject/GStreamerはカメラ経路確定後にaptで導入する任意依存（MANUAL.md）。 -->
 
   <test_depend>python3-pytest</test_depend>
 
