@@ -3,6 +3,9 @@ AGENTS.md
 # Python environment and caches
 .venv/
 __pycache__/
+.vscode/
+.codex/
+.aws/
 
 # Local environment files
 .env
