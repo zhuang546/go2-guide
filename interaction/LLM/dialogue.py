@@ -83,7 +83,6 @@ TOOL_RETRY = (
     "最新の利用者発話に答え直してください。ツールはAPIの正式な呼び出しで使い、"
     "最終応答にはそのまま読み上げる自然な言葉だけを入れてください。"
 )
-NAVIGATION_WORDS = re.compile(r"案内し|出発|移動|到着|向か|連れて|進み|带你去|出发|到达|guide you|start|arriv", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -227,7 +226,7 @@ class Dialogue:
         if turn.receipt is not None:
             speech, next_state = self._receipt(turn)
         elif pending is not None:
-            speech = self._confirmation_speech(pending, reply if turn.proposed else None)
+            speech = self._message("confirm", name=self._name(pending))
         elif turn.canceled or (turn.refused and candidate is not None):
             speech = self._message("canceled")
         elif (turn.listed and reply is None) or (
@@ -378,15 +377,6 @@ class Dialogue:
         words = " ".join(re.sub(r"[、,。.!?]+", " ", spoken).split())
         compact = words.replace(" ", "")
         return bool(JAPANESE_YES.fullmatch(compact) or CHINESE_YES.fullmatch(compact) or ENGLISH_YES.fullmatch(words))
-
-    def _confirmation_speech(self, destination: Destination, reply: str | None) -> str:
-        question = self._message("confirm", name=self._name(destination))
-        statements = re.split(r"(?<=[。！？!?])", reply or "")
-        intro = "".join(
-            part.strip() for part in statements
-            if not part.strip().endswith(("？", "?")) and not NAVIGATION_WORDS.search(part)
-        )
-        return f"{intro}\n{question}" if intro else question
 
     def _receipt(self, turn: Turn) -> tuple[str, State]:
         if turn.receipt == "accepted":

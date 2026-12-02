@@ -98,8 +98,7 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
 
         await session.turn("じゃあ、二つ目で".encode(), "audio/webm")
         proposal, events = await self.wait_for_speech(session)
-        self.assertTrue(proposal["text"].startswith("二つ目ですね。"))
-        self.assertEqual(proposal["text"].count("地点Bへご案内してもよろしいですか？"), 1)
+        self.assertEqual(proposal["text"], "地点Bへご案内してもよろしいですか？")
         self.assertIn("ビーの地点へご案内してもよろしいですか？", client.speech_inputs[-1])
         self.assertFalse(any(event["type"] == "destination" for event in events))
         self.assertEqual(session.dialogue.state, State.SPEAKING)
@@ -451,6 +450,20 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("開始しました", spoken[-1])
                 await dialogue.on_text("はい")
                 self.assertEqual(dialogue.state, State.CHOOSE)
+                self.assertEqual(submitted, [])
+
+    async def test_model_navigation_instructions_are_not_played_during_proposal(self):
+        for request, bad_reply, question in (
+            ("Bに行きたい", "案内を開始します。", "地点Bへご案内してもよろしいですか？"),
+            ("我想去地点B。", "请直走十米。", "请确认，要我带你去地点B吗？"),
+            ("I want to go to Location B.", "Walk straight for ten meters.", "May I guide you to Location B?"),
+        ):
+            with self.subTest(request=request):
+                client = ScriptedClient(propose("B"), answer(bad_reply))
+                dialogue, spoken, submitted = self.dialogue(client)
+                await dialogue.on_text(request)
+                self.assertEqual(spoken, [question])
+                self.assertEqual(dialogue.state, State.CONFIRM)
                 self.assertEqual(submitted, [])
 
     async def test_tool_loop_is_bounded(self):
