@@ -22,7 +22,8 @@ QUIT_WORDS = {'quit', 'exit', '終了'}
 TERMINAL = {'arrived', 'plan_complete', 'failed', 'canceled', 'rejected', 'rejected_by_server', 'cancel_unconfirmed'}
 STATUS_NAMES = {'ready': '待機', 'planning': '経路を計画中', 'planned': '経路を計算しました',
                 'plan_complete': '経路計画が完了しました（移動なし）', 'arrived': '目的地に到着しました',
-                'failed': '移動または計画に失敗しました', 'canceled': '取り消しました',
+                'navigating': '目的地に向かっています', 'failed': '目的地に到着できませんでした',
+                'canceled': 'ナビゲーションを中止しました',
                 'canceling': '停止・取消中', 'rejected': '指示を実行できません',
                 'rejected_by_server': 'Nav2が指示を受け付けませんでした',
                 'rejected_busy': '処理中のため新しい指示を受け付けません',
@@ -30,14 +31,18 @@ STATUS_NAMES = {'ready': '待機', 'planning': '経路を計画中', 'planned': 
 
 
 class Children:
-    def __init__(self):
+    def __init__(self, shutdown_timeout=5):
         self.items, self.logs = [], []
+        self.shutdown_timeout = shutdown_timeout
 
     def start(self, name, arguments):
+        return self.start_command(name, [sys.executable, '-u', str(ROOT / name), *arguments])
+
+    def start_command(self, name, command):
         folder = ROOT / 'logs'
         folder.mkdir(exist_ok=True)
         log = (folder / (name + '_' + str(time.time_ns()) + '.log')).open('w', encoding='utf8')
-        process = subprocess.Popen([sys.executable, '-u', str(ROOT / name)] + arguments,
+        process = subprocess.Popen(command,
                                    cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=(os.name == 'posix'))
         self.items.append((process, log.name))
@@ -58,7 +63,7 @@ class Children:
                     os.killpg(process.pid, signal.SIGINT)
                 else:
                     process.terminate()
-                process.wait(timeout=5)
+                process.wait(timeout=self.shutdown_timeout)
             except subprocess.TimeoutExpired:
                 if os.name == 'posix':
                     os.killpg(process.pid, signal.SIGKILL)
@@ -87,7 +92,15 @@ def parser():
     p.add_argument('--output', help='座標変換・静的経路のJSON保存先')
     p.add_argument('--check', action='store_true', help='ROSのトピック・アクションを表示し終了。移動なし')
     p.add_argument('--start-nav2', action='store_true', help='既存Nav2がない場合だけ、同梱地図で起動')
+    initial = p.add_mutually_exclusive_group()
+    initial.add_argument('--initial-mat', help='起動時に機体を合わせたマット番号')
+    initial.add_argument('--initial-xy', nargs=2, type=float, metavar=('X', 'Y'), help='起動時の機体位置[m]')
+    p.add_argument('--initial-yaw-deg', type=float, help='起動時の向き（右0度、上90度）')
+    p.add_argument('--initial-position-verified', action='store_true', help='現場で機体の初期位置と向きを確認済み')
+    p.add_argument('--use-existing-inputs', action='store_true', help='既存のScanとOdometry TFを使用する')
     p.add_argument('--external-bridge', action='store_true', help='別端末で起動した同梱GO2 bridgeを使う')
+    p.add_argument('--sport-lease', action='store_true', help='同梱bridgeでUnitree Sportのリースを取得する')
+    p.add_argument('--speak-result', action='store_true', help='1回の実機移動の結果をGo2で日本語で読み上げる')
     p.add_argument('--state-topic', default='/sportmodestate')
     p.add_argument('--scan-topic', default='/scan')
     p.add_argument('--odom-topic', default='/odom')
@@ -99,6 +112,21 @@ def parser():
 def main(argv=None):
     p = parser()
     args, ros_args = p.parse_known_args(argv)
+    setup_mat = bool(args.initial_mat or args.initial_xy)
+    if setup_mat:
+        if args.initial_yaw_deg is None or not math.isfinite(args.initial_yaw_deg) or not args.initial_position_verified:
+            p.error('初期位置には有限の--initial-yaw-degと--initial-position-verifiedが必要です')
+        if args.start_nav2 or args.check or args.list or args.resolve_only or args.offline_start:
+            p.error('初期位置を指定する場合は同じコマンドでマット用Nav2を起動します')
+        if args.live and not args.external_bridge:
+            args.sport_lease = True
+    elif args.initial_yaw_deg is not None or args.initial_position_verified or args.use_existing_inputs:
+        p.error('初期位置の設定には--initial-matまたは--initial-xyが必要です')
+    if args.sport_lease and (not args.live or args.external_bridge):
+        p.error('--sport-leaseには--liveと同梱bridgeの起動が必要です')
+    if args.speak_result and (not args.live or not (args.goal or args.xy)
+                              or args.list or args.check or args.resolve_only or args.offline_start):
+        p.error('--speak-resultには--liveと1件の目的地が必要です')
     if not math.isfinite(args.ready_timeout) or args.ready_timeout <= 0:
         p.error('準備待ち時間は正の数値にしてください')
     try:
@@ -106,6 +134,8 @@ def main(argv=None):
             import_editor_config(args.import_config, args.config)
             print('編集済みの目的地設定を取り込みました。', flush=True)
         registry = DestinationRegistry(args.config)
+        if setup_mat and registry.config.get('localization_mode') != 'initial_pose_odometry':
+            raise ValueError('初期位置指定方式のマット用地図が必要です')
         if args.map_verified:
             registry.config['map_coordinates_verified'] = True
         if args.list:
@@ -136,12 +166,21 @@ def main(argv=None):
             return 0
         if args.live and not registry.config.get('map_coordinates_verified', False):
             raise ValueError('地図と実機の位置が一致していることを確認し、--map-verifiedを指定してください')
-        return run_ros(args, ros_args, registry, request)
+        result_code = run_ros(args, ros_args, registry, request)
     except (ValueError, OSError, KeyError, ImportError, RuntimeError) as exc:
         print('中止: ' + str(exc), file=sys.stderr)
         if isinstance(exc, ImportError):
             print('GO2に接続したROS 2 Humble環境で実行し、先にsource_go2_humble.bashを読み込んでください。', file=sys.stderr)
-        return 2
+        result_code = 2
+    if args.speak_result:
+        # 先に走行ブリッジを終了し、音声処理で停止を遅らせない。
+        voice = 'arrived' if result_code == 0 else 'interrupted'
+        try:
+            subprocess.run([sys.executable, '-B', '-m', 'integration.mat_result_voice', voice],
+                           cwd=ROOT.parents[3], timeout=25, check=True)
+        except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+            print('音声案内を完了できませんでした。走行結果は上のログを確認してください。', file=sys.stderr)
+    return result_code
 
 
 def run_ros(args, ros_args, registry, one_request):
@@ -149,7 +188,8 @@ def run_ros(args, ros_args, registry, one_request):
     from rclpy.signals import SignalHandlerOptions
     from std_msgs.msg import String
     from destination_node import create_node_class
-    children, node = Children(), None
+    setup_mat = bool(args.initial_mat or args.initial_xy)
+    children, node = Children(shutdown_timeout=30 if setup_mat else 5), None
     rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
     previous = {}
     def interrupt(signum, frame):
@@ -160,23 +200,51 @@ def run_ros(args, ros_args, registry, one_request):
             previous[sig] = signal.signal(sig, interrupt)
     try:
         node = create_node_class()(registry, args.live)
+        lifecycle, lifecycle_call = None, None
+        next_lifecycle_check = 0.
+        if setup_mat or args.start_nav2:
+            from std_srvs.srv import Trigger
+            lifecycle = node.create_client(Trigger, '/lifecycle_manager_navigation/is_active')
+            node.lifecycle_ready = False
         # Discover before choosing whether to start another navigation/command process.
         until = time.monotonic() + 1
         while time.monotonic() < until:
             rclpy.spin_once(node, timeout_sec=.05)
-        if args.start_nav2:
+        if setup_mat or args.start_nav2:
             if node.planner.server_is_ready() or node.navigator.server_is_ready():
-                raise RuntimeError('Nav2が既に起動しています。--start-nav2を外してください')
-            children.start('start_nav2.py', ['--config', str(registry.path), '--scan-topic', args.scan_topic, '--odom-topic', args.odom_topic])
+                raise RuntimeError('Nav2が既に起動しています。先に既存のNav2を終了してください')
+            input_args = ['--config', str(registry.path), '--scan-topic', args.scan_topic]
+            if setup_mat:
+                initial_args = (['--initial-mat', args.initial_mat] if args.initial_mat
+                                else ['--initial-xy', *map(str, args.initial_xy)])
+                input_args += (['--odom-topic', args.odom_topic] if args.use_existing_inputs
+                               else ['--prepare-go2-inputs'])
+                children.start('start_mat_navigation.py', [
+                    *input_args, *initial_args, '--yaw-deg', str(args.initial_yaw_deg), '--initial-position-verified'])
+            else:
+                children.start('start_nav2.py', [*input_args, '--odom-topic', args.odom_topic])
         if args.live and not args.external_bridge:
-            if node.count_publishers('/go2_nav/bridge_status') or node.count_publishers('/api/sport/request'):
+            if node.count_publishers('/go2_nav/bridge_status') or (
+                    not args.sport_lease and node.count_publishers('/api/sport/request')):
                 raise RuntimeError('既存の移動指令送信元があります。同梱bridgeを別起動している場合は--external-bridgeを指定してください')
-            children.start('go2_velocity_bridge.py', ['--live', '--state-topic', args.state_topic, '--scan-topic', args.scan_topic, '--cmd-topic', args.cmd_topic])
+            bridge_args = ['--live', '--state-topic', args.state_topic, '--scan-topic', args.scan_topic, '--cmd-topic', args.cmd_topic]
+            if args.sport_lease:
+                bridge_args.append('--sport-lease')
+            children.start('go2_velocity_bridge.py', bridge_args)
         deadline, last_reason = time.monotonic() + args.ready_timeout, None
         print('現在地・地図・経路計画機能の準備を確認しています。', flush=True)
         while rclpy.ok():
             children.check()
             rclpy.spin_once(node, timeout_sec=.05)
+            if lifecycle is not None and not node.lifecycle_ready:
+                if lifecycle_call is not None and lifecycle_call.done():
+                    response = lifecycle_call.result()
+                    node.lifecycle_ready = bool(response and response.success)
+                    lifecycle_call = None
+                    next_lifecycle_check = time.monotonic() + .25
+                if not node.lifecycle_ready and lifecycle_call is None and time.monotonic() >= next_lifecycle_check:
+                    if lifecycle.service_is_ready():
+                        lifecycle_call = lifecycle.call_async(Trigger.Request())
             reason = node.ready_reason()
             if reason is None:
                 break
@@ -243,11 +311,13 @@ def run_ros(args, ros_args, registry, one_request):
             signature = json.dumps(status, ensure_ascii=False, sort_keys=True)
             if signature != previous_status:
                 label = STATUS_NAMES.get(status['state'], status['state'])
+                if status['state'] == 'planned' and args.live:
+                    label += f"（経路 {status['path_length_m']:.2f} m、走行制限 {status['navigation_timeout_s']:.1f} 秒）"
                 print(label + (': ' + str(status['reason']) if status.get('reason') else ''), flush=True)
                 previous_status = signature
             if one_request is not None and submitted and status['state'] in TERMINAL:
                 return 0 if status['state'] in ('arrived', 'plan_complete') else 1
-        return 0
+        return 1 if one_request is not None else 0
     except KeyboardInterrupt:
         print('\n停止・終了します。', flush=True)
         return 130

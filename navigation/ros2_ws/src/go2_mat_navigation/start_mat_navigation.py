@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start the mat map and align odometry to a physical initial pose. No Move publisher."""
+"""マット地図とNav2を起動し、実機の初期位置にオドメトリを合わせる。"""
 import argparse
 import json
 import math
@@ -13,6 +13,7 @@ from mat_navigate import CONFIG
 from navigate import Children
 
 ROOT = Path(__file__).resolve().parent
+FIELD_PROFILE = ROOT.parent / 'go2_perception' / 'config' / 'go2_field.yaml'
 
 
 def commands(args):
@@ -35,12 +36,18 @@ def main(argv=None):
     p.add_argument('--yaw-deg', required=True, type=float, help='右向き0度、上向き90度')
     p.add_argument('--initial-position-verified', action='store_true', help='実際の位置・向きに機体を合わせ、停止中であることを確認済み')
     p.add_argument('--scan-topic', default='/scan')
-    p.add_argument('--odom-topic', default='/odom')
+    p.add_argument('--odom-topic')
+    p.add_argument('--prepare-go2-inputs', action='store_true', help='実機設定のLiDAR・Scan・Odometry TFも起動する')
     p.add_argument('--config', default=str(CONFIG))
     p.add_argument('--dry-run', action='store_true', help='起動内容を表示するだけ。ROS不要')
     args = p.parse_args(argv)
     children, previous = Children(), {}
     try:
+        profile = None
+        if args.prepare_go2_inputs:
+            import yaml
+            profile = yaml.safe_load(FIELD_PROFILE.read_text(encoding='utf-8'))
+        args.odom_topic = args.odom_topic or (profile['odom_topic'] if profile else '/odom')
         items = commands(args)
         if args.dry_run:
             print(json.dumps(items, ensure_ascii=False, indent=2))
@@ -48,13 +55,28 @@ def main(argv=None):
         if not args.initial_position_verified:
             raise ValueError('機体を指定した位置・向きに合わせて停止させ、--initial-position-verifiedを指定してください')
         from robot_preflight import check_navigation_start
-        check_navigation_start(args.scan_topic)
         def interrupt(signum, frame):
             raise KeyboardInterrupt
         for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
             sig = getattr(signal, name, None)
             if sig is not None:
                 previous[sig] = signal.signal(sig, interrupt)
+        if profile:
+            frame = profile['lidar_frame']
+            if profile['base_frame'] != 'base_link':
+                raise ValueError('実機設定のbase_frameがbase_linkではありません')
+            transform = profile['translation_m'] + profile['quaternion_xyzw']
+            if len(transform) != 7 or not all(math.isfinite(v) for v in transform):
+                raise ValueError('実機設定のLiDAR TFが不正です')
+            check_navigation_start(args.scan_topic, before_inputs_lidar_frame=frame)
+            tf_args = [item for option, value in zip(('x', 'y', 'z', 'qx', 'qy', 'qz', 'qw'), transform)
+                       for item in ('--' + option, str(value))]
+            children.start_command('lidar_tf', ['ros2', 'run', 'tf2_ros', 'static_transform_publisher',
+                                               *tf_args, '--frame-id', 'base_link', '--child-frame-id', frame])
+            children.start('native_odometry_tf.py', ['--odom-topic', args.odom_topic])
+            children.start('start_scan.py', ['--cloud-topic', profile['cloud_topic'], '--scan-topic', args.scan_topic,
+                                             '--min-height', '-0.26', '--max-height', '0.60'])
+        check_navigation_start(args.scan_topic)
         for name, arguments in items:
             children.start(name, arguments)
         print('マット地図・初期位置の対応付け・Nav2を起動しています。移動指令は送信しません。\n'
@@ -69,6 +91,8 @@ def main(argv=None):
         print('中止: ' + str(exc), file=sys.stderr)
         return 2
     finally:
+        for sig in previous:
+            signal.signal(sig, signal.SIG_IGN)
         children.close()
         for sig, handler in previous.items():
             signal.signal(sig, handler)

@@ -7,15 +7,19 @@ import signal
 import time
 
 from motion_guard import allowed_velocity
+from sport_lease import SportLease
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true')
+    parser.add_argument('--sport-lease', action='store_true')
     parser.add_argument('--state-topic', default='/sportmodestate')
     parser.add_argument('--scan-topic', default='/scan')
     parser.add_argument('--cmd-topic', default='/cmd_vel')
     args, ros_args = parser.parse_known_args()
+    if args.sport_lease and not args.live:
+        parser.error('--sport-leaseには--liveが必要です')
     import rclpy
     from rclpy.node import Node
     from rclpy.signals import SignalHandlerOptions
@@ -23,7 +27,7 @@ def main():
     from geometry_msgs.msg import Twist
     from sensor_msgs.msg import LaserScan
     from unitree_go.msg import SportModeState
-    from unitree_api.msg import Request
+    from unitree_api.msg import Request, Response
     from std_msgs.msg import Bool, String
 
     class Bridge(Node):
@@ -33,6 +37,7 @@ def main():
             self.cmd_time = self.state_time = self.scan_time = self.active_time = -math.inf
             self.active = self.moving = False
             self.pub = self.create_publisher(Request, '/api/sport/request', 10) if args.live else None
+            self.lease = SportLease(self, Request, Response) if args.sport_lease else None
             self.status_pub = self.create_publisher(String, '/go2_nav/bridge_status', 10)
             self.create_subscription(Twist, args.cmd_topic, self.on_cmd, 1)
             self.create_subscription(SportModeState, args.state_topic, self.on_state, qos_profile_sensor_data)
@@ -68,6 +73,14 @@ def main():
                 return
             msg = Request()
             msg.header.identity.api_id = api
+            if self.lease is not None:
+                if not self.lease.lease_id or time.monotonic() >= self.lease.expires:
+                    return
+                if api != 1003 and not self.lease.valid():
+                    return
+                msg.header.identity.id = time.monotonic_ns()
+                msg.header.lease.id = self.lease.lease_id
+                msg.header.policy.noreply = True
             if parameter is not None:
                 msg.parameter = json.dumps(parameter, allow_nan=False)
             self.pub.publish(msg)
@@ -77,7 +90,7 @@ def main():
                 self.send(1003)
             self.moving = False
 
-        def readiness(self):
+        def readiness(self, check_lease=True):
             now = time.monotonic()
             if not 0 <= now - self.state_time <= .5:
                 return 'GO2の状態情報が未受信または古いです: ' + args.state_topic
@@ -89,7 +102,10 @@ def main():
                 return '目的地プログラムが重複起動または未起動です'
             if self.pub is not None and self.pub.get_subscription_count() == 0:
                 return 'GO2のSport指令受信先が見つかりません'
-            if self.pub is not None and self.count_publishers('/api/sport/request') != 1:
+            if self.lease is not None:
+                if check_lease and not self.lease.valid():
+                    return self.lease.failure or 'Sportリースの取得を待っています'
+            elif self.pub is not None and self.count_publishers('/api/sport/request') != 1:
                 return '他のプログラムもGO2に動作指令を送信しています'
             return None
 
@@ -99,6 +115,8 @@ def main():
                 ready=reason is None, reason=reason, moving=self.moving), ensure_ascii=False)))
 
         def tick(self):
+            if self.lease is not None and self.readiness(check_lease=False) is None:
+                self.lease.tick()
             cmd = allowed_velocity(time.monotonic(), self.command, self.cmd_time, self.state_time, self.scan_time, self.active_time, self.active)
             # Multiple cmd_vel sources require operator correction, not arbitration here.
             if self.readiness() is not None:
