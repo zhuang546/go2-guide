@@ -91,7 +91,9 @@ def _destination(text: str) -> Optional[str]:
     if not match:
         match = re.search(r"([ab])\s*(?:地点|場所)", clean)
     if not match:
-        match = re.search(r"(?:地点|場所)\s*([ab])", clean)
+        # Direct Japanese names and the observed ASR variant:
+        # 場所をAまで案内してください (particle between 場所 and A).
+        match = re.search(r"(?:地点|場所)\s*(?:を|へ|に|の)?\s*([ab])(?=[^a-z]|$)", clean)
     return match.group(1).upper() if match else None
 
 
@@ -119,8 +121,16 @@ class DialogueController:
     def _say(self, key: str, **kwargs: str) -> str:
         return MESSAGES[self.language][key].format(**kwargs)
 
-    def on_user_text(self, text: str) -> Response:
-        """Handle an ASR transcription, producing speech and optional intent."""
+    def on_user_text(self, text: str, *, language_hint: Optional[str] = None) -> Response:
+        """Handle an ASR transcription with an optional en/ja output language.
+
+        A hint is useful when Japanese STT outputs Latin words like 'Location A'.
+        The language selected for a route persists through navigation events.
+        """
+        if language_hint is not None and language_hint not in ("en", "ja"):
+            raise ValueError("language_hint must be en, ja, or None")
+        if self.state == State.IDLE:
+            self.language = language_hint or _language(text)
         if _is_stop(text):
             # Never claim physical motion has stopped before navigation ACKs.
             # A stop is forwarded even when there is no active route.
@@ -150,7 +160,7 @@ class DialogueController:
         if not dest:
             return Response(self._say("choose"))
 
-        self.language = _language(text)
+        self.language = language_hint or _language(text)
         self.destination = dest
         self.state = State.WAIT_CONFIRMATION
         return Response(self._say("confirm", destination=dest))

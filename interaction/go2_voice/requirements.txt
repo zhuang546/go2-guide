@@ -1,7 +1,11 @@
-# Verified hardware path uses this third-party WebRTC driver.
+# Python dependencies for hardware audio and offline voice testing.
+# Install into a virtual environment. CPU-based VAD uses ONNX Runtime.
 unitree-webrtc-connect
 python-dotenv
 numpy
 requests
 av
 aioice
+silero-vad[onnx-cpu]
+torch
+webrtcvad-wheels
