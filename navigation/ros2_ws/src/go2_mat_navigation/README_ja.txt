@@ -9,10 +9,10 @@ GitHubアップロード用：GO2 マット地図ナビゲーション
 更新：2026年12月2日
 
 1. 使用する地図
-横14枚×縦27枚、1枚0.4m四方。全体5.6m×10.8mです。
+横14枚×縦27枚、1枚0.5m四方。全体7.0m×13.5mです。
 図の左下の外周角が原点、右が+X、上が+Yです。
 列A〜N、行01〜27、座標は各マットの中心です。
-G14=(2.6,5.4)、B02=(0.6,0.6)、B03=(0.6,1.0) [m]。
+G14=(3.25,6.75)、B02=(0.75,0.75)、B03=(0.75,1.25) [m]。
 
 mat_map/classroom_mat_map.html        全378枚の番号・中心座標を確認する画面
 mat_map/navigation_map.pgm, .yaml    実際の走行用地図（5cm/画素）
@@ -82,7 +82,7 @@ WAV作成にはOpenRouter設定とffmpegが必要です。走行時はWAVを再�
 0度=図の右、90度=図の上、180度=図の左です。
   python3 start_mat_navigation.py --initial-mat B02 --yaw-deg 0 --initial-position-verified
 細かい座標を使う場合：
-  python3 start_mat_navigation.py --initial-xy 0.6 0.6 --yaw-deg 0 --initial-position-verified
+  python3 start_mat_navigation.py --initial-xy 0.75 0.75 --yaw-deg 0 --initial-position-verified
 どちらか1つだけ実行し、端末Aは起動したままにします。
 指定座標にロボットを移動させる処理ではありません。人が実機をその位置・向きに合わせます。
 --initial-position-verifiedは実際の対応付けを確認したことを示します。
@@ -139,3 +139,12 @@ LiDAR設定と音声モジュールも参照するため、go2-guideリポジト
 端末の単体テスト（ROSと実機は不要）：python3 -m unittest -v test_mat_navigation.py
 実行の窓口はmat_navigate.pyとstart_mat_navigation.pyです。navigate.pyなどは内部で使用する補助プログラムです。
 start_scan.pyとsport_odometry.pyは、開発用PCに該当するデータ配信がない場合だけ使う補助プログラムです。
+
+10. マット寸法を変更する場合
+mat_map/layout.jsonのmat_size_mが1枚の一辺[m]です。現在は0.5です。
+地図・座標・表示画像は、移動プログラムを終了してから次で一括再生成します。
+  python3 generate_mat_map.py
+再生成にはPillowが必要です（Ubuntuではsudo apt install python3-pil）。通常の走行には不要です。
+解像度resolution_mはマット寸法とは別で、現在0.05m/画素です。変更後は初期位置を合わせ直します。
+地図のハッシュ、目的地座標、CSV・HTML・PNGを更新し、map_coordinates_verifiedをfalseへ戻します。
+検証：python3 -m unittest -v test_mat_navigation.py test_mat_layout.py
