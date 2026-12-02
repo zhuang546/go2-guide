@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Go2 目的地の音声デモ</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, sans-serif;
+      color: #162d29;
+      background: #edf4f0;
+    }
+    body { margin: 0; }
+    main {
+      width: min(42rem, calc(100% - 2rem));
+      box-sizing: border-box;
+      margin: clamp(1rem, 6vh, 4rem) auto;
+      padding: clamp(1.25rem, 5vw, 2.5rem);
+      background: #fff;
+      border: 1px solid #cbdbd4;
+      border-radius: 1.25rem;
+    }
+    h1 { margin: 0; font-size: clamp(1.55rem, 5vw, 2.2rem); }
+    p { line-height: 1.65; }
+    .status {
+      min-height: 1.75rem;
+      margin: 1.5rem 0 .75rem;
+      padding: .65rem .9rem;
+      border-radius: .5rem;
+      background: #edf4f0;
+      font-weight: 650;
+    }
+    .controls { display: flex; flex-wrap: wrap; gap: .6rem; }
+    button {
+      min-height: 3rem;
+      padding: .6rem 1rem;
+      border: 1px solid transparent;
+      border-radius: .55rem;
+      background: #155b4b;
+      color: #fff;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:disabled { background: #e4eae7; color: #52625b; cursor: default; }
+    button:focus-visible { outline: 3px solid #976021; outline-offset: 3px; }
+    button.recording { background: #a33a31; }
+    #error { color: #962f26; }
+    #result { margin-top: 1rem; padding: .75rem 1rem; background: #e2f3e8; border-radius: .5rem; }
+    #result p { margin: 0; }
+    #result details { margin-top: .4rem; }
+    h2 { font-size: 1rem; margin: 1.5rem 0 .65rem; }
+    ol { list-style: none; padding: 0; margin: 0; }
+    li {
+      display: grid;
+      grid-template-columns: minmax(3.25rem, auto) 1fr;
+      gap: .75rem;
+      padding: .65rem 0;
+      border-top: 1px solid #e4ece8;
+      line-height: 1.55;
+      overflow-wrap: anywhere;
+    }
+    .speaker { color: #39544c; font-weight: 650; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Go2 目的地の音声デモ</h1>
+  <p>「録音開始」を押して、「こんにちは」「どこに行けるの？」などとGo2に話しかけてください。話し終えたら「録音終了」を押します。行き先を読み上げられたら、もう一度録音して返事をしてください。</p>
+  <p>このデモではPCのマイクとスピーカーを使い、目的地を画面に表示します。録音と読み上げにはOpenRouterを使用します。</p>
+  <p id="status" class="status" role="status">デモを開始してください。</p>
+  <div class="controls">
+    <button id="start" type="button">開始</button>
+    <button id="record" type="button" disabled>録音開始</button>
+    <button id="play" type="button" hidden>音声を再生</button>
+  </div>
+  <p id="error" role="alert" hidden></p>
+  <div id="result" hidden>
+    <p id="destination"></p>
+    <details>
+      <summary>シミュレーション座標</summary>
+      <p id="coordinates"></p>
+    </details>
+  </div>
+  <section id="history" aria-label="会話" hidden>
+    <h2>会話</h2>
+    <ol id="messages"></ol>
+  </section>
+</main>
+<script>
+  const startButton = document.querySelector('#start');
+  const recordButton = document.querySelector('#record');
+  const playButton = document.querySelector('#play');
+  const statusElement = document.querySelector('#status');
+  const errorElement = document.querySelector('#error');
+  const resultElement = document.querySelector('#result');
+  const destinationElement = document.querySelector('#destination');
+  const coordinatesElement = document.querySelector('#coordinates');
+  const historyElement = document.querySelector('#history');
+  const messages = document.querySelector('#messages');
+  const candidateFormats = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+  const maxRecordingMs = 12000;
+
+  let state = 'idle';
+  let busy = false;
+  let sending = false;
+  let openingMic = false;
+  let recording = null;
+  let playback = null;
+  let connected = true;
+  const speechQueue = [];
+
+  function setError(message) {
+    errorElement.textContent = message;
+    errorElement.hidden = !message;
+  }
+
+  function render() {
+    const hasTurn = state === 'choose' || state === 'confirm';
+    const canStart = ['idle', 'complete', 'guidance_failed'].includes(state);
+    const blocked = !connected || busy || sending || openingMic || Boolean(playback);
+    startButton.hidden = !canStart;
+    startButton.disabled = blocked || Boolean(recording);
+    startButton.textContent = state === 'idle' ? '開始' : 'もう一度試す';
+    recordButton.disabled = recording ? recording.recorder.state !== 'recording' : blocked || !hasTurn;
+    recordButton.textContent = recording ? '録音終了' : '録音開始';
+    recordButton.classList.toggle('recording', Boolean(recording));
+    playButton.hidden = !playback?.needsGesture;
+
+    let status = 'デモを開始してください。';
+    if (!connected) status = 'デモサーバーへの再接続を待っています。';
+    else if (playback?.needsGesture) status = 'ボタンを押してGo2の音声を再生してください。';
+    else if (playback) status = 'Go2の音声を再生しています。';
+    else if (openingMic) status = 'マイクを準備しています。';
+    else if (recording) status = '録音中です。話し終えたら「録音終了」を押してください。';
+    else if (state === 'guiding') status = '案内デモを再生中です。';
+    else if (busy || sending) status = '処理中です。';
+    else if (state === 'choose') status = '録音して、Go2に話しかけてください。';
+    else if (state === 'confirm') status = '録音して、目的地を確認してください。';
+    else if (state === 'complete') status = '案内デモが完了しました。';
+    else if (state === 'guidance_failed') status = '案内デモの再生が中断されました。';
+    else if (state === 'unknown') status = '送信結果を確認してから、デモサーバーを再起動してください。';
+    if (statusElement.textContent !== status) statusElement.textContent = status;
+  }
+
+  function addMessage(speaker, text) {
+    const row = document.createElement('li');
+    const label = document.createElement('span');
+    const content = document.createElement('span');
+    label.className = 'speaker';
+    label.textContent = speaker;
+    content.textContent = text;
+    row.append(label, content);
+    messages.append(row);
+    historyElement.hidden = false;
+  }
+
+  async function request(path, options = {}) {
+    const response = await fetch(path, { cache: 'no-store', ...options });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
+  }
+
+  async function submit(path, options) {
+    sending = true;
+    busy = true;
+    setError('');
+    render();
+    try {
+      await request(path, { method: 'POST', ...options });
+    } catch (error) {
+      busy = false;
+      setError(`操作を受け付けられませんでした。${error.message}`);
+    } finally {
+      sending = false;
+      render();
+    }
+  }
+
+  async function finishPlayback(item, ok) {
+    if (playback !== item || item.finishing) return;
+    item.finishing = true;
+    item.needsGesture = false;
+    if (!ok) {
+      item.audio?.pause();
+      setError('Go2の音声を再生できませんでした。スピーカーを確認して、目的地をもう一度伝えてください。');
+    }
+    render();
+    try {
+      await request('/played', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, ok }),
+      });
+    } catch (error) {
+      setError(`再生結果を送信できませんでした。${error.message}`);
+    } finally {
+      playback = null;
+      playNextSpeech();
+      render();
+    }
+  }
+
+  async function play(item) {
+    item.needsGesture = false;
+    render();
+    try {
+      await item.audio.play();
+    } catch (error) {
+      if (playback !== item || item.finishing) return;
+      if (error.name === 'NotAllowedError') {
+        item.needsGesture = true;
+        render();
+      } else {
+        await finishPlayback(item, false);
+      }
+    }
+  }
+
+  function playNextSpeech() {
+    if (playback || !speechQueue.length) return;
+    const event = speechQueue.shift();
+    const item = { id: event.id, needsGesture: false, finishing: false, audio: null };
+    playback = item;
+    if (!event.audio) {
+      void finishPlayback(item, false);
+      return;
+    }
+    item.audio = new Audio(`data:audio/mpeg;base64,${event.audio}`);
+    item.audio.addEventListener('ended', () => void finishPlayback(item, true), { once: true });
+    item.audio.addEventListener('error', () => void finishPlayback(item, false), { once: true });
+    void play(item);
+  }
+
+  function receive(event) {
+    switch (event.type) {
+      case 'ready':
+        busy = false;
+        break;
+      case 'state':
+        state = event.state;
+        break;
+      case 'transcript':
+        addMessage('あなた', event.text);
+        break;
+      case 'speech':
+        addMessage('Go2', event.text);
+        speechQueue.push(event);
+        playNextSpeech();
+        break;
+      case 'destination':
+        destinationElement.textContent = `確認した目的地：${event.destination.name || event.destination.id}`;
+        coordinatesElement.textContent = `x = ${event.destination.x} m, y = ${event.destination.y} m, yaw = ${event.destination.yaw} rad`;
+        resultElement.hidden = false;
+        break;
+      case 'error':
+        setError(event.text);
+        break;
+    }
+  }
+
+  async function poll() {
+    try {
+      const events = await request('/events', { signal: AbortSignal.timeout(5000) });
+      connected = true;
+      events.forEach(receive);
+    } catch {
+      connected = false;
+    } finally {
+      render();
+      window.setTimeout(poll, connected ? 300 : 1000);
+    }
+  }
+
+  function stopRecording() {
+    if (recording?.recorder.state !== 'recording') return;
+    recording.recorder.stop();
+    render();
+  }
+
+  function trimAndEncode(samples, sampleRate) {
+    const windowSize = Math.round(sampleRate * 0.02);
+    const minimumRms = 0.003;
+    let first = samples.length;
+    let last = 0;
+    let audibleWindows = 0;
+    for (let offset = 0; offset < samples.length; offset += windowSize) {
+      const end = Math.min(offset + windowSize, samples.length);
+      let energy = 0;
+      for (let index = offset; index < end; index++) energy += samples[index] ** 2;
+      if (energy / (end - offset) >= minimumRms ** 2) {
+        first = Math.min(first, offset);
+        last = end;
+        audibleWindows++;
+      }
+    }
+    if (audibleWindows < 2) return null;
+
+    // Preserve the edges of quiet syllables around the detected sound.
+    const padding = Math.round(sampleRate * 0.2);
+    const start = Math.max(0, first - padding);
+    const end = Math.min(samples.length, last + padding);
+    const pcmBytes = (end - start) * 2;
+    const header = new Uint8Array(44);
+    const fields = new DataView(header.buffer);
+    const encoder = new TextEncoder();
+    header.set(encoder.encode('RIFF'), 0);
+    fields.setUint32(4, 36 + pcmBytes, true);
+    header.set(encoder.encode('WAVEfmt '), 8);
+    fields.setUint32(16, 16, true);
+    fields.setUint16(20, 1, true);
+    fields.setUint16(22, 1, true);
+    fields.setUint32(24, sampleRate, true);
+    fields.setUint32(28, sampleRate * 2, true);
+    fields.setUint16(32, 2, true);
+    fields.setUint16(34, 16, true);
+    header.set(encoder.encode('data'), 36);
+    fields.setUint32(40, pcmBytes, true);
+
+    const pcm = new DataView(new ArrayBuffer(pcmBytes));
+    for (let index = start; index < end; index++) {
+      const sample = Math.max(-1, Math.min(1, samples[index]));
+      pcm.setInt16((index - start) * 2, Math.round(sample * 32767), true);
+    }
+    return new Blob([header, pcm.buffer], { type: 'audio/wav' });
+  }
+
+  async function prepareRecording(blob) {
+    if (!window.OfflineAudioContext) return blob;
+    let decoded;
+    try {
+      const decoder = new OfflineAudioContext(1, 1, 16000);
+      decoded = await decoder.decodeAudioData(await blob.arrayBuffer());
+    } catch {
+      // Some browsers can record a format their Web Audio decoder cannot open.
+      return blob;
+    }
+    return trimAndEncode(decoded.getChannelData(0), decoded.sampleRate);
+  }
+
+  async function startRecording() {
+    openingMic = true;
+    setError('');
+    render();
+    let stream;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+        throw new Error('マイクに対応したChromeまたはEdgeで、このデモのローカルURLを開いてください。');
+      }
+      const mimeType = candidateFormats.find(format => MediaRecorder.isTypeSupported(format));
+      if (!mimeType) throw new Error('対応する録音形式が見つかりません。ChromeまたはEdgeで開いてください。');
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      });
+      const recorder = new MediaRecorder(stream, { mimeType });
+      const chunks = [];
+      let failed = false;
+      recorder.addEventListener('dataavailable', event => {
+        if (event.data.size) chunks.push(event.data);
+      });
+      recorder.addEventListener('error', () => {
+        failed = true;
+        setError('録音できませんでした。マイクを確認してもう一度お試しください。');
+      });
+      const timer = window.setTimeout(stopRecording, maxRecordingMs);
+      recorder.addEventListener('stop', async () => {
+        window.clearTimeout(timer);
+        stream.getTracks().forEach(track => track.stop());
+        recording = null;
+        if (!failed && chunks.length) {
+          const contentType = mimeType.split(';', 1)[0];
+          sending = true;
+          render();
+          const audio = await prepareRecording(new Blob(chunks, { type: contentType }));
+          if (audio) {
+            await submit('/turn', { headers: { 'Content-Type': audio.type }, body: audio });
+          } else {
+            sending = false;
+            setError('声を聞き取れませんでした。もう一度録音してください。');
+            render();
+          }
+        } else {
+          if (!failed) setError('録音が空でした。もう一度お試しください。');
+          render();
+        }
+      }, { once: true });
+      recorder.start();
+      recording = { recorder, stream };
+    } catch (error) {
+      stream?.getTracks().forEach(track => track.stop());
+      setError(error.name === 'NotAllowedError'
+        ? 'マイクが許可されていません。ブラウザの設定で許可してください。'
+        : `マイクを使えませんでした。${error.message}`);
+    } finally {
+      openingMic = false;
+      render();
+    }
+  }
+
+  startButton.addEventListener('click', () => {
+    messages.replaceChildren();
+    historyElement.hidden = true;
+    resultElement.hidden = true;
+    void submit('/start');
+  });
+  recordButton.addEventListener('click', () => {
+    if (recording) stopRecording();
+    else void startRecording();
+  });
+  playButton.addEventListener('click', () => {
+    if (playback?.needsGesture) void play(playback);
+  });
+  window.addEventListener('pagehide', () => {
+    recording?.stream.getTracks().forEach(track => track.stop());
+  });
+  render();
+  void poll();
+</script>
+</body>
+</html>

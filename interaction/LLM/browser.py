@@ -1,0 +1,307 @@
+"""Loopback audio demo with a simulated destination handoff."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+import unicodedata
+from base64 import b64encode
+from concurrent.futures import TimeoutError as FutureTimeout
+from dataclasses import asdict
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from uuid import uuid4
+
+from .dialogue import Dialogue, State
+
+
+AUDIO_FORMATS = {
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/wav": "wav",
+    "audio/mp4": "m4a",
+}
+MAX_RECORDING_BYTES = 4 * 1024 * 1024
+PLAYBACK_TIMEOUT = 30
+GUIDANCE_CUES = (
+    (1.0, "十メートルほど、まっすぐ進んでください。"),
+    (1.6, "人が通ります。止まってお待ちください。"),
+    (2.6, "お待たせしました。五メートルほど、まっすぐ進んでください。"),
+    (1.4, "左に曲がってください。"),
+    (1.1, "そのまま三メートルほど、まっすぐ進んでください。"),
+    (1.4, "目的地に到着しました。"),
+)
+SPEECH_LETTERS = {"A": "エー", "B": "ビー"}
+SPEECH_TOKEN = re.compile(
+    r"(?P<prefix>地点[ \t　]*)?(?P<label>[A-Za-z0-9_Ａ-Ｚａ-ｚ０-９＿]+)(?P<suffix>[ \t　]*地点)?"
+)
+
+
+def _japanese_speech(text):
+    def pronounce(match):
+        label = unicodedata.normalize("NFKC", match["label"])
+        is_place = match["prefix"] or match["suffix"]
+        if label.casefold() == "go2" and not is_place:
+            return "ゴーツー"
+        reading = SPEECH_LETTERS.get(label)
+        if reading is None:
+            return match[0]
+        return f"{reading}の地点" if is_place else reading
+
+    return SPEECH_TOKEN.sub(pronounce, text)
+
+
+class RequestError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class DemoSession:
+    """Keep one dialogue and one in-progress browser operation on the event loop."""
+
+    def __init__(self, destinations, client):
+        self.destinations = destinations
+        self.client = client
+        self.dialogue = None
+        self.operation = None
+        self.playback = None
+        self.guidance_state = None
+        self.guidance_audio = None
+        self.events = []
+
+    def _emit(self, event_type, **fields):
+        self.events.append({"type": event_type, **fields})
+
+    def _busy(self):
+        return self.operation is not None and not self.operation.done()
+
+    def _state(self):
+        if self.guidance_state is not None:
+            return self.guidance_state
+        return self.dialogue.state.value if self.dialogue else "idle"
+
+    async def get_events(self):
+        events, self.events = self.events, []
+        if not events and not self._busy():
+            return [{"type": "state", "state": self._state()}]
+        return events
+
+    async def start(self):
+        if self._busy() or (self.dialogue and self.dialogue.state != State.COMPLETE):
+            raise RequestError(HTTPStatus.CONFLICT, "対話はすでに始まっています。")
+        self.guidance_state = None
+        self.dialogue = Dialogue(self.destinations, self.client.chat, self._speak, self._submit)
+        self.operation = asyncio.create_task(self._run(self.dialogue.prompt()))
+        return {"ok": True}
+
+    async def turn(self, recording, media_type):
+        if self._busy() or not self.dialogue or self.dialogue.state not in {State.CHOOSE, State.CONFIRM}:
+            raise RequestError(HTTPStatus.CONFLICT, "録音できる状態になるまでお待ちください。")
+        audio_format = AUDIO_FORMATS.get(media_type)
+        if not audio_format:
+            raise RequestError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "この録音形式には対応していません。")
+        if not recording:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "録音が空です。")
+        received_at = time.monotonic()
+        self.operation = asyncio.create_task(self._run(self._transcribe_turn(recording, audio_format, received_at)))
+        return {"ok": True}
+
+    async def played(self, playback_id, ok):
+        if not self.playback or playback_id != self.playback[0] or self.playback[1].done():
+            raise RequestError(HTTPStatus.CONFLICT, "この再生はすでに終了しています。")
+        self.playback[1].set_result(ok)
+        return {"ok": True}
+
+    async def _transcribe_turn(self, recording, audio_format, received_at):
+        transcript = await self.client.transcribe(recording, audio_format)
+        if not transcript.strip():
+            self._emit("error", text="聞き取れませんでした。もう一度お話しください。")
+            return
+        self._emit("transcript", text=transcript)
+        await self.dialogue.on_text(transcript, received_at=received_at)
+        if self.dialogue.state == State.COMPLETE:
+            await self._play_guidance()
+
+    async def _run(self, work):
+        try:
+            await work
+        except RuntimeError as error:
+            self._emit("error", text=str(error))
+        finally:
+            self._emit("state", state=self._state())
+            self._emit("ready")
+
+    async def _speak(self, text):
+        try:
+            audio = await self.client.synthesize(_japanese_speech(text))
+            await self._play_audio(text, audio)
+        except RuntimeError as error:
+            self._emit("error", text=str(error))
+            raise
+
+    async def _play_guidance(self):
+        self.guidance_state = "guiding"
+        self._emit("state", state=self._state())
+        try:
+            if self.guidance_audio is None:
+                audio = await asyncio.gather(
+                    *(self.client.synthesize(text) for _, text in GUIDANCE_CUES),
+                    return_exceptions=True,
+                )
+                for clip in audio:
+                    if isinstance(clip, BaseException):
+                        raise clip
+                self.guidance_audio = audio
+            for (delay, text), clip in zip(GUIDANCE_CUES, self.guidance_audio):
+                await asyncio.sleep(delay)
+                await self._play_audio(text, clip)
+        except RuntimeError:
+            self.guidance_state = "guidance_failed"
+            raise
+        self.guidance_state = None
+
+    async def _play_audio(self, text, audio):
+        playback_id = uuid4().hex
+        acknowledgment = asyncio.get_running_loop().create_future()
+        self.playback = playback_id, acknowledgment
+        self._emit("state", state=self._state())
+        self._emit("speech", id=playback_id, text=text, audio=b64encode(audio).decode("ascii"))
+        try:
+            ok = await asyncio.wait_for(acknowledgment, PLAYBACK_TIMEOUT)
+        except asyncio.TimeoutError:
+            ok = False
+        finally:
+            self.playback = None
+        if not ok:
+            raise RuntimeError("音声の再生を確認できませんでした。")
+
+    async def _submit(self, destination, request_id):
+        self._emit("destination", destination=asdict(destination), request_id=request_id)
+        return "accepted"
+
+
+def _make_handler(session, loop, page):
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(10)
+            super().setup()
+
+        def log_message(self, format, *args):
+            pass
+
+        def _send(self, status, content_type, data):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _json(self, status, payload):
+            self._send(status, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False).encode())
+
+        def _check_origin(self, *, require_origin=False):
+            host = self.headers.get("Host")
+            hosts = {"127.0.0.1", "localhost"}
+            if self.server.server_port != 80:
+                hosts = {f"{value}:{self.server.server_port}" for value in hosts}
+            origin = self.headers.get("Origin")
+            fetch_site = self.headers.get("Sec-Fetch-Site")
+            if (
+                host not in hosts
+                or fetch_site in {"cross-site", "same-site"}
+                or ((require_origin or origin) and origin != f"http://{host}")
+            ):
+                raise RequestError(HTTPStatus.FORBIDDEN, "このページからの要求は許可されていません。")
+
+        def _call(self, coroutine):
+            future = asyncio.run_coroutine_threadsafe(coroutine, loop)
+            try:
+                return future.result(5)
+            except FutureTimeout:
+                future.cancel()
+                raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE, "しばらくしてからもう一度お試しください。") from None
+
+        def _body(self, max_bytes):
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                size = -1
+            if size < 0:
+                raise RequestError(HTTPStatus.BAD_REQUEST, "要求のサイズが無効です。")
+            if size > max_bytes:
+                raise RequestError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "録音が長すぎます。")
+            try:
+                body = self.rfile.read(size)
+            except TimeoutError:
+                raise RequestError(HTTPStatus.REQUEST_TIMEOUT, "要求を受信できませんでした。") from None
+            if len(body) != size:
+                raise RequestError(HTTPStatus.BAD_REQUEST, "要求を最後まで受信できませんでした。")
+            return body
+
+        def _acknowledge_playback(self):
+            try:
+                data = json.loads(self._body(1024))
+                if not isinstance(data["id"], str) or not isinstance(data["ok"], bool):
+                    raise ValueError
+            except (ValueError, TypeError, KeyError):
+                raise RequestError(HTTPStatus.BAD_REQUEST, "再生結果が無効です。") from None
+            return self._call(session.played(data["id"], data["ok"]))
+
+        def do_GET(self):
+            try:
+                self._check_origin()
+                if self.path == "/":
+                    self._send(HTTPStatus.OK, "text/html; charset=utf-8", page)
+                elif self.path == "/events":
+                    self._json(HTTPStatus.OK, self._call(session.get_events()))
+                else:
+                    raise RequestError(HTTPStatus.NOT_FOUND, "ページが見つかりません。")
+            except RequestError as error:
+                self._json(error.status, {"error": str(error)})
+
+        def do_POST(self):
+            try:
+                self._check_origin(require_origin=True)
+                if self.path == "/start":
+                    self._body(1024)
+                    response = self._call(session.start())
+                elif self.path == "/turn":
+                    recording = self._body(MAX_RECORDING_BYTES)
+                    response = self._call(session.turn(recording, self.headers.get_content_type()))
+                elif self.path == "/played":
+                    response = self._acknowledge_playback()
+                else:
+                    raise RequestError(HTTPStatus.NOT_FOUND, "ページが見つかりません。")
+                self._json(HTTPStatus.OK, response)
+            except RequestError as error:
+                self._json(error.status, {"error": str(error)})
+
+    return Handler
+
+
+async def _serve(port, destinations, client):
+    page = Path(__file__).with_name("demo.html").read_bytes()
+    session = DemoSession(destinations, client)
+    handler = _make_handler(session, asyncio.get_running_loop(), page)
+    with ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
+        listener = Thread(target=server.serve_forever, daemon=True)
+        listener.start()
+        print(f"Go2 voice demo: http://127.0.0.1:{server.server_port}", flush=True)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            server.shutdown()
+            listener.join()
+
+
+def serve(port, destinations, client):
+    """Run the single-user browser demo until interrupted."""
+    asyncio.run(_serve(port, destinations, client))
