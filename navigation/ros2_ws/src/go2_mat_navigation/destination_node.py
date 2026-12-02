@@ -8,6 +8,7 @@ import signal
 import time
 
 from map_model import DestinationRegistry, parse_request
+from motion_guard import route_budget
 
 
 def create_node_class():
@@ -31,13 +32,16 @@ def create_node_class():
             self.config = registry.config
             self.frame = self.config.get('frame_id', 'map')
             self.base = self.config.get('base_frame', 'base_link')
-            self.phase, self.token, self.handle = 'idle', 0, None
+            self.phase, self.token, self._goal_handle = 'idle', 0, None
             self.goal = None
             self.map_ok = False
+            self.lifecycle_ready = True
             self.request_id = ''
             self.bridge_status = None
             self.bridge_status_time = -math.inf
             self.started = self.cancel_started = 0.0
+            self.drive_timeout = 0.
+            self.cancel_reason = ''
             self.buffer = tf2_ros.Buffer()
             self.listener = tf2_ros.TransformListener(self.buffer, self)
             self.planner = ActionClient(self, ComputePathToPose, '/compute_path_to_pose')
@@ -70,6 +74,8 @@ def create_node_class():
 
         def ready_reason(self, check_bridge=True):
             try:
+                if not self.lifecycle_ready:
+                    return 'Nav2の全ノードが有効になるまで待っています'
                 self.current_pose()
                 if not self.planner.server_is_ready():
                     return 'Nav2の経路計画アクションが起動していません'
@@ -144,7 +150,7 @@ def create_node_class():
                 if not self.registry.map.traversable(self.registry.map.cell((tf.transform.translation.x, tf.transform.translation.y))):
                     raise ValueError('現在位置が地図の走行可能領域外です。自己位置推定を確認してください')
                 self.request_id, self.goal = request_id, goal
-                self.phase, self.started, self.handle = 'planning', time.monotonic(), None
+                self.phase, self.started, self._goal_handle = 'planning', time.monotonic(), None
                 self.token += 1
                 token = self.token
                 request = ComputePathToPose.Goal()
@@ -169,10 +175,12 @@ def create_node_class():
                 if token != self.token:
                     handle.cancel_goal_async()
                     return
-                self.handle = handle
+                self._goal_handle = handle
                 handle.get_result_async().add_done_callback(lambda f: self.result(f, token, expected))
                 if self.phase != expected:
                     handle.cancel_goal_async()
+                elif expected == 'navigating':
+                    self.publish_status('navigating', destination=self.goal)
             except Exception as exc:
                 self.cancel('action_error: ' + str(exc))
 
@@ -182,7 +190,7 @@ def create_node_class():
             try:
                 result = future.result()
                 if self.phase == 'canceling':
-                    self.finish('canceled')
+                    self.finish('canceled', reason=self.cancel_reason)
                     return
                 if self.phase != expected:
                     return
@@ -193,15 +201,18 @@ def create_node_class():
                     path = result.result.path
                     if not path.poses:
                         raise ValueError('計画結果の経路が空です')
+                    points = [(p.pose.position.x, p.pose.position.y) for p in path.poses]
+                    length, self.drive_timeout = route_budget(points, float(self.config.get('navigation_timeout', 180)))
                     self.path_pub.publish(path)
-                    self.publish_status('planned', pose_count=len(path.poses), destination=self.goal)
+                    self.publish_status('planned', pose_count=len(path.poses), destination=self.goal,
+                                        path_length_m=length, navigation_timeout_s=self.drive_timeout)
                     if not self.live:
                         self.finish('plan_complete')
                         return
                     self.current_pose()
                     request = NavigateToPose.Goal()
                     request.pose = self.make_pose(self.goal['x'], self.goal['y'], self.goal['yaw'])
-                    self.phase, self.started, self.handle = 'navigating', time.monotonic(), None
+                    self.phase, self.started, self._goal_handle = 'navigating', time.monotonic(), None
                     self.navigator.send_goal_async(request, feedback_callback=self.feedback).add_done_callback(lambda f: self.accepted(f, token, 'navigating'))
                 else:
                     tf = self.current_pose()
@@ -222,7 +233,7 @@ def create_node_class():
             pass
 
         def finish(self, state, **fields):
-            self.phase, self.handle = 'idle', None
+            self.phase, self._goal_handle = 'idle', None
             self.active_pub.publish(Bool(data=False))
             self.publish_status(state, **fields)
 
@@ -231,10 +242,11 @@ def create_node_class():
             if self.phase in ('idle', 'canceling', 'fault'):
                 return
             self.phase, self.cancel_started = 'canceling', time.monotonic()
+            self.cancel_reason = reason
             self.publish_status('canceling', reason=reason)
-            if self.handle is not None:
+            if self._goal_handle is not None:
                 try:
-                    self.handle.cancel_goal_async()
+                    self._goal_handle.cancel_goal_async()
                 except Exception as exc:
                     self.publish_status('cancel_error', reason=str(exc))
 
@@ -246,16 +258,17 @@ def create_node_class():
                         reason = self.ready_reason()
                         if reason:
                             raise ValueError(reason)
-                    limit = 15 if self.phase == 'planning' else float(self.config.get('navigation_timeout', 180))
+                    limit = 15 if self.phase == 'planning' else self.drive_timeout
                     if time.monotonic() - self.started > limit:
-                        raise ValueError('移動または計画がタイムアウトしました')
+                        phase = '経路計画' if self.phase == 'planning' else '走行'
+                        raise ValueError(f'{phase}の制限時間（{limit:.1f}秒）を超えました')
                 except Exception as exc:
                     self.cancel(str(exc))
             if self.phase == 'canceling' and time.monotonic() - self.cancel_started > 5:
                 # Do not accept a new goal after an unconfirmed cancellation.
                 self.phase = 'fault'
                 self.publish_status('cancel_unconfirmed', reason='停止を確認し、このノードを再起動してください')
-            self.active_pub.publish(Bool(data=self.live and self.phase == 'navigating' and self.handle is not None))
+            self.active_pub.publish(Bool(data=self.live and self.phase == 'navigating' and self._goal_handle is not None))
 
     return DestinationNode
 

@@ -1,9 +1,9 @@
 """Map server + navigation only. AMCL is deliberately not started for a blank map."""
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch_ros.actions import Node, SetRemap
 from ament_index_python.packages import get_package_share_directory
 from pathlib import Path
 
@@ -17,6 +17,10 @@ def generate_launch_description():
              parameters=[{'yaml_filename': map_file, 'use_sim_time': False, 'frame_id': 'map'}]),
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_mat_map',
              parameters=[{'use_sim_time': False, 'autostart': True, 'node_names': ['map_server']}]),
-        IncludeLaunchDescription(PythonLaunchDescriptionSource(str(navigation)), launch_arguments={
-            'params_file': params, 'use_sim_time': 'false', 'autostart': 'true', 'use_composition': 'False'}.items()),
+        GroupAction([
+            # 実機の速度指令はvelocity_smootherだけが発行する。
+            SetRemap(src='behavior_server:cmd_vel', dst='/go2_nav/behavior_cmd_vel'),
+            IncludeLaunchDescription(PythonLaunchDescriptionSource(str(navigation)), launch_arguments={
+                'params_file': params, 'use_sim_time': 'false', 'autostart': 'true', 'use_composition': 'False'}.items()),
+        ]),
     ])

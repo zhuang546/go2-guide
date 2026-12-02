@@ -3,7 +3,7 @@ import math
 import time
 
 
-def check_navigation_start(scan_topic='/scan', timeout=8.):
+def check_navigation_start(scan_topic='/scan', timeout=8., before_inputs_lidar_frame=None):
     import rclpy
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
@@ -28,6 +28,13 @@ def check_navigation_start(scan_topic='/scan', timeout=8.):
                 raise RuntimeError('既存のNav2・SLAM・地図配信・初期位置プログラムを終了してください')
             if buffer.can_transform('map', 'odom', Time()):
                 raise RuntimeError('既存のmap→odomがあります。自己位置推定を重複させないでください')
+            if before_inputs_lidar_frame is not None:
+                if (node.count_publishers(scan_topic) or buffer.can_transform('odom', 'base_link', Time())
+                        or buffer.can_transform('base_link', before_inputs_lidar_frame, Time())):
+                    raise RuntimeError('既存のScanまたはセンサーのTFがあります。再利用する場合は--use-existing-inputsを指定してください')
+                if time.monotonic() - start >= 1.:
+                    return
+                continue
             msg, received = latest
             if msg is None or time.monotonic() - received > .5 or time.monotonic() - start < 1.:
                 continue

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import tempfile
 
+from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S
+
 
 def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=False):
     # Keep installed BT plugin lists and Humble-specific defaults instead of guessing them.
@@ -18,12 +20,13 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
     controller.update(use_sim_time=False, controller_frequency=10.0, odom_topic=odom_topic,
                       min_x_velocity_threshold=.001, min_y_velocity_threshold=.001)
     controller['progress_checker'].update(required_movement_radius=.1, movement_time_allowance=15.0)
+    goal_xy_tolerance = .15
     for name in controller['goal_checker_plugins']:
-        controller[name].update(xy_goal_tolerance=.15, yaw_goal_tolerance=.2)
+        controller[name].update(xy_goal_tolerance=goal_xy_tolerance, yaw_goal_tolerance=.2)
     dwb = controller['FollowPath']
-    dwb.update(min_vel_x=0.0, max_vel_x=.2, max_vel_y=0.0, min_vel_y=0.0, max_speed_xy=.2,
-               max_vel_theta=.4, acc_lim_x=.3, decel_lim_x=-.3, acc_lim_y=0.0, decel_lim_y=0.0,
-               acc_lim_theta=.5, decel_lim_theta=-.5, trans_stopped_velocity=.03)
+    dwb.update(min_vel_x=0.0, max_vel_x=MAX_LINEAR_MPS, max_vel_y=0.0, min_vel_y=0.0, max_speed_xy=MAX_LINEAR_MPS,
+               max_vel_theta=MAX_YAW_RAD_S, acc_lim_x=.3, decel_lim_x=-.3, acc_lim_y=0.0, decel_lim_y=0.0,
+               acc_lim_theta=.5, decel_lim_theta=-.5, trans_stopped_velocity=.03, xy_goal_tolerance=goal_xy_tolerance)
     for key in ('local_costmap', 'global_costmap'):
         costmap = params[key][key]['ros__parameters']
         costmap.update(use_sim_time=False, robot_base_frame='base_link', robot_radius=radius,
@@ -48,11 +51,11 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
         if 'NavfnPlanner' in planner[name].get('plugin', ''):
             planner[name]['use_astar'] = True
     smoother = params['velocity_smoother']['ros__parameters']
-    smoother.update(max_velocity=[.2, 0.0, .4], min_velocity=[0.0, 0.0, -.4],
+    smoother.update(max_velocity=[MAX_LINEAR_MPS, 0.0, MAX_YAW_RAD_S], min_velocity=[0.0, 0.0, -MAX_YAW_RAD_S],
                     max_accel=[.3, 0.0, .5], max_decel=[-.3, 0.0, -.5], velocity_timeout=.3,
                     odom_topic=odom_topic, feedback='OPEN_LOOP')
     behaviors = params['behavior_server']['ros__parameters']
-    behaviors.update(robot_base_frame='base_link', max_rotational_vel=.4, min_rotational_vel=.1)
+    behaviors.update(robot_base_frame='base_link', max_rotational_vel=MAX_YAW_RAD_S, min_rotational_vel=.1)
     # Disable default backing-up recovery: this configuration has no reverse velocity.
     # The supplied BT uses clear-costmap + wait instead of backup/spin recovery.
     for node in params.values():

@@ -27,8 +27,39 @@ mat_map/config/destinations.json     マット用目的地・縮尺・座標原�
 
 2. 開発用PCで、navigate.pyがあるフォルダーを開く
 以降のコマンドはそのフォルダーのUbuntu端末で実行します。
+  cd ~/hackaton_proj/go2-guide
+  source navigation/.venv/bin/activate    # 音声を使う場合。システムPython 3.10の環境でも走行できる
+  cd navigation/ros2_ws/src/go2_mat_navigation
+  export GO2_NETWORK_INTERFACE=enx00e04c6803d9  # ip -br linkで実際の有線NIC名を確認
   source ./source_go2_humble.bash
+このスクリプトが/opt/ros/humble/setup.bashと~/unitree_ros2/cyclonedds_ws/install/setup.bashを順に読み込み、
+Cyclone DDSを有線NICに設定します。Go2と同じROS_DOMAIN_ID（通常0）にしてください。
 開発用PCでUnitreeワークスペースの場所が異なる場合は、そのPCの環境設定を読み込んでください。
+
+2a. 初期位置と目的地を1コマンドで指定する
+既存のNav2・SLAM・Scan/TFの発行を終了し、Go2を実際に指定位置と向きに合わせて止めてください。
+例：D10の中心から図の右向き（0度）で開始し、F10へ向かう場合。
+  python3 mat_navigate.py --initial-mat D10 --initial-yaw-deg 0 --initial-position-verified --goal F10
+上のコマンドは経路計算までです。地図・実機の位置・向き・通路と停止手段を現場で確認した後の実機移動：
+  python3 mat_navigate.py --initial-mat D10 --initial-yaw-deg 0 --initial-position-verified --goal F10 --live --map-verified
+同じコマンドがLiDAR TF、/scan、/utlidar/robot_odomからのodom TF、初期位置、Nav2を起動・終了します。
+実機モードではSportリースを自動で使い、リースが有効な間だけ移動指令を送ります。
+この自動準備は同じGo2の実機設定（go2_perception/config/go2_field.yaml）と点群の高さ範囲を使います。
+必要な変換パッケージが未導入ならUbuntuで ros-humble-pointcloud-to-laserscan を導入してください。
+別機体や既存のScan/TFを使う場合は --use-existing-inputs を追加し、必要なら --odom-topic を指定します。
+中心以外は --initial-xy X Y を使います。移動後の再実行時は、その時点の位置と向きで指定してください。
+センサー・TFの時刻は変更しません。PCとGo2の時計を合わせ、準備検査の理由とlogs/を確認してください。
+
+2b. 到着・中止をGo2のスピーカーから日本語で案内する（任意）
+端末と/go2_nav/statusには実行結果を常に出します。音声を使う場合はinteraction/go2_voice/README.mdの
+WebRTC接続設定を準備し、リポジトリのルートで一度だけ日本語のWAVを作ります。
+  source navigation/.venv/bin/activate
+  python3 -m integration.mat_result_voice prepare
+2aの実機コマンドに --speak-result を追加すると、ブリッジ終了後に「目的地に到着しました。」
+または「目的地に到着できなかったため、案内を中止します。」を再生します。1件の目的地を指定する場合に使えます。
+WAV作成にはOpenRouter設定とffmpegが必要です。走行時はWAVを再利用します。
+再生にはGo2のWebRTC接続が必要です。他のWebRTC音声プログラムを閉じてから使用してください。
+音声でエラーが起きても、端末には走行の結果と終了コードが残ります。
 
 3. ROSなしで地図・座標・静的な経路を確認する
   python3 mat_navigate.py --list
@@ -75,11 +106,14 @@ AMCLを使わないので、RVizの2D Pose Estimateで初期位置を変更す�
 周囲を確認し、GO2を歩行可能な立位にします。
 アプリの自動移動やリモコンでの移動操作を終了し、リモコンで停止できる人を配置してください。
   python3 mat_navigate.py --live --map-verified --goal B03
+本体のサービスがSport指令トピックを共有している場合は、リース対応の実機で次のように実行します。
+  python3 mat_navigate.py --live --sport-lease --map-verified --goal B03
+リースの取得・更新に失敗した場合は走行許可を取り消します。速度指令の送信元も1つに限ります。
 目的地を繰り返し入力する場合：
   python3 mat_navigate.py --live --map-verified
 入力例：G14、G14へ移動して、停止、終了。
 --map-verifiedは原点・向き・マット実寸と実機表示が一致すると確認した場合だけ指定します。
-GO2へのMove変換は自動起動します。実機走行はこのPCでは未検証です。
+GO2へのMove変換は自動起動します。初回は短距離で、最終位置と到着判定を確認してください。
 
 8. 経路計画・回避・停止
 Nav2のコストマップへLiDAR障害物を重ね、対応するNavFnではA*を使用します。
@@ -92,11 +126,16 @@ Ctrl+Cや対話モードの「停止」で取消・停止を試みます。リ�
 
 9. 制約
 オドメトリ方式では歩行の滑りなどで位置誤差が蓄積します。短距離で精度を確認してください。
+前進上限は0.23m/s、旋回上限は0.4rad/sです。到着はNav2の成功と地図上の実測姿勢で確認します。
+走行制限は最初の経路から「40秒 + 経路長[m] / (0.23/3)[m/s]」を計算し、45〜180秒に収めます。
+上限はマット設定のnavigation_timeoutです。計画後に走行の計時を始め、再計画で延長しません。
+経路計画は別に15秒を上限とし、データ途絶・進捗不足などにより走行制限より先に終了する場合があります。
 機体を持ち上げる・位置情報をリセットする・通信が途切れるなどした場合は、停止して初期位置を設定し直します。
 小さい誤差の蓄積は自動検出できません。絶対位置の精度が必要な場合は別の位置補正が必要です。
 障害物をLiDARで検出できること、センサーの視野・高さ・座標変換が実際の環境に合うことが前提です。
 
-このフォルダーはマット地図専用の実行用一式です。旧B4102地図、地図生成用コード、テスト、ログは含めていません。
-GitHubにはこのフォルダーの中身を、サブフォルダー構成を保ったまま追加してください。
+このフォルダーはマット地図専用です。1コマンドでのセンサー準備と音声を使う場合は、
+LiDAR設定と音声モジュールも参照するため、go2-guideリポジトリ全体を使用してください。
+端末の単体テスト（ROSと実機は不要）：python3 -m unittest -v test_mat_navigation.py
 実行の窓口はmat_navigate.pyとstart_mat_navigation.pyです。navigate.pyなどは内部で使用する補助プログラムです。
 start_scan.pyとsport_odometry.pyは、開発用PCに該当するデータ配信がない場合だけ使う補助プログラムです。
