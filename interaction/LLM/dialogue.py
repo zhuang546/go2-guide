@@ -13,10 +13,11 @@ from enum import Enum
 from pathlib import Path
 from uuid import uuid4
 
+from .speech import MESSAGES, destination_name, reply_language
+
 
 PROMPT_PATH = Path(__file__).with_name("SYSTEM_PROMPT.md")
 MAX_MODEL_CALLS = 4
-RETRY = "うまくお返事できませんでした。もう一度お話しいただけますか？"
 
 
 def _tool(name, description, **properties):
@@ -46,17 +47,24 @@ TOOLS = [
     _tool("cancel_destination", "利用者の希望に応じて、確認待ちの行き先を取り消す。"),
 ]
 ACTIONS = {"propose_destination", "confirm_destination", "cancel_destination"}
-CONSENT = re.compile(
-    r"はい|ええ|うん|そうです|それで|お願い|大丈夫です|いいですよ|"
-    r"(?:案内|連れて行)(?:して|って)ください|\b(?:yes|sure)\b|"
-    r"^(?:好的?|可以|是的|对的?|對的?|没问题|沒問題|行)(?=$|[\s,。!?、])|"
-    r"拜[托託]|就去|[请請][带帶]我去"
+JAPANESE_YES = re.compile(
+    r"(?:はい|ええ|うん|そうです|いいですよ)+"
+    r"|(?:(?:はい|ええ|うん|そうです)+)?(?:(?:そこ|そちら|その場所|¤)(?:まで|へ|に|で)|それで)?"
+    r"(?:よろしくお願いします|お願いします|案内してください|連れて行ってください)"
 )
-HESITATION = re.compile(
-    r"いいえ|でも|けど|ただし|ではなく|じゃなく|行かない|行きません|行きたくない|やめ|"
-    r"しないで|キャンセル|まだ|待って|止ま|むり|無理|\b(?:no|not|wait|stop|cancel|but)\b|"
-    r"不要|不用|不去|不行|不想|不是|不可以|不能|先不|先[别別]|[别別]去|等一下|等等|"
-    r"不[过過]|但是|算了|取消|改成|[换換]成|停下"
+CHINESE_YES = re.compile(
+    r"(?:好的?|可以|是的|[对對]的?|[没沒][问問][题題]|行)+"
+    r"|(?:(?:好的?|可以|是的|[对對]的?|[没沒][问問][题題]|行)+)?"
+    r"(?:拜[托託]了?|就去(?:¤|那[里裡儿兒])?吧?|[请請][带帶]我去(?:¤|那[里裡儿兒])|就那[里裡儿兒]吧?)"
+)
+ENGLISH_YES = re.compile(
+    r"(?:yes|yeah|sure|okay|ok|absolutely)(?: please| thank you| please do| go ahead)?"
+    r"|please do|go ahead"
+    r"|(?:(?:yes|yeah|sure|okay|ok) )?(?:please )?(?:take|guide) me (?:to ¤|there)(?: please)?"
+)
+REFUSAL = re.compile(
+    r"いいえ|結構です|[要い]りません|必要ありません|不要|行かない|案内はいい|やめ|キャンセル|"
+    r"不用|不去|不行|不可以|不需要|不必|先别|先別|取消|算了|\b(?:no|nope|cancel|stop|don['’]t|do not)\b"
 )
 STT_INTRO = re.compile(r"^(?:(?:ご視聴\s*)?ありがとうござい(?:ました|ます)[\s、。,.!！]*)+")
 DESTINATION_QUESTION = re.compile(
@@ -75,8 +83,7 @@ TOOL_RETRY = (
     "最新の利用者発話に答え直してください。ツールはAPIの正式な呼び出しで使い、"
     "最終応答にはそのまま読み上げる自然な言葉だけを入れてください。"
 )
-NAVIGATION_WORDS = re.compile(r"案内|出発|移動|到着|向か|連れて|進み")
-DESTINATION_CODE = re.compile(r"(?:地点|地點|場所)\s*([a-z][0-9]*)(?![a-z0-9_])")
+NAVIGATION_WORDS = re.compile(r"案内し|出発|移動|到着|向か|連れて|進み|带你去|出发|到达|guide you|start|arriv", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -110,6 +117,7 @@ class Confirmation:
 class Turn:
     active: Confirmation | None
     has_affirmation: bool
+    refused: bool = False
     list_question: bool = False
     proposed: Destination | None = None
     listed: bool = False
@@ -118,16 +126,16 @@ class Turn:
     receipt: str | None = None
 
 
-def system_message(prompt: str, confirmation: Confirmation | None = None, *, has_affirmation: bool = False) -> dict:
+def system_message(prompt: str, confirmation: Confirmation | None = None, *, has_affirmation: bool = False, language: str = "ja") -> dict:
     active = None
     if confirmation is not None:
         active = {
             "proposal_id": confirmation.id,
             "destination_id": confirmation.destination.id,
-            "name": confirmation.destination.name,
+            "name": destination_name(language, confirmation.destination.name, confirmation.destination.id),
             "has_affirmation": has_affirmation,
         }
-    context = json.dumps({"active_confirmation": active}, ensure_ascii=False)
+    context = json.dumps({"active_confirmation": active, "response_language": language}, ensure_ascii=False)
     return {"role": "system", "content": f"{prompt.strip()}\n\n# 実行時データ\n\n{context}"}
 
 
@@ -155,7 +163,19 @@ class Dialogue:
         self._history: deque[list[dict]] = deque(maxlen=8)
         self._candidate: Destination | None = None
         self._confirmation: Confirmation | None = None
+        self.language = "ja"
         self.state = State.CHOOSE
+
+    def _name(self, place: Destination) -> str:
+        return destination_name(self.language, place.name, place.id)
+
+    def _names(self, separator: str = "、") -> str:
+        if self.language == "en":
+            separator = " and "
+        return separator.join(self._name(place) for place in self._destinations.values())
+
+    def _message(self, key: str, **values) -> str:
+        return MESSAGES[self.language][key].format(**values)
 
     async def _play(self, text: str) -> bool:
         self.state = State.SPEAKING
@@ -167,8 +187,7 @@ class Dialogue:
 
     async def prompt(self) -> None:
         if self.state == State.CHOOSE and not self._opening and not self._history:
-            names = "と、".join(place.name for place in self._destinations.values())
-            greeting = f"こんにちは、Go2です。ご案内できるのは、{names}です。どこへ行きましょうか？"
+            greeting = self._message("greeting", names=self._names("と、"))
             if await self._play(greeting):
                 self._opening.append({"role": "assistant", "content": greeting})
             self.state = State.CHOOSE
@@ -185,10 +204,12 @@ class Dialogue:
             active = None
         # Keep the raw transcript in the browser. Remove a common ASR intro only from the dialogue input.
         text = STT_INTRO.sub("", text).strip() or text
+        self.language = reply_language(text, self.language)
         candidate = self._candidate
-        has_affirmation = candidate is not None and self._can_confirm(text, candidate.id)
+        refused = bool(REFUSAL.search(unicodedata.normalize("NFKC", text).casefold()))
+        has_affirmation = candidate is not None and not refused and self._can_confirm(text, candidate)
         question = unicodedata.normalize("NFKC", text).rstrip(" 。.!?")
-        turn = Turn(active, has_affirmation, list_question=bool(DESTINATION_QUESTION.fullmatch(question)))
+        turn = Turn(active, has_affirmation, refused, list_question=bool(DESTINATION_QUESTION.fullmatch(question)))
         messages = [{"role": "user", "content": text}]
         self.state = State.PROCESSING
         try:
@@ -199,25 +220,24 @@ class Dialogue:
         next_state = State.CHOOSE
         reask = candidate if has_affirmation and not turn.canceled else None
         pending = turn.proposed or reask
-        if turn.receipt is not None or turn.canceled:
+        if turn.receipt is not None or turn.canceled or turn.refused:
             self._candidate = None
-        elif turn.proposed is not None:
+        if turn.proposed is not None:
             self._candidate = turn.proposed
         if turn.receipt is not None:
             speech, next_state = self._receipt(turn)
         elif pending is not None:
             speech = self._confirmation_speech(pending, reply if turn.proposed else None)
-        elif turn.canceled and reply is None:
-            speech = "行き先の確認を取り消しました。"
+        elif turn.canceled or (turn.refused and candidate is not None):
+            speech = self._message("canceled")
         elif (turn.listed and reply is None) or (
-            turn.list_question and (reply is None or any(place.name not in reply for place in self._destinations.values()))
+            turn.list_question and (reply is None or any(self._name(place) not in reply for place in self._destinations.values()))
         ):
-            names = "、".join(place.name for place in self._destinations.values())
-            speech = f"{names}へご案内できます。どこへ行きましょうか？"
+            speech = self._message("list", names=self._names())
         elif turn.confirmation_requested:
-            speech = "行き先を確認できませんでした。どこへ行きたいか、教えてください。"
+            speech = self._message("confirm_failed")
         else:
-            speech = reply or RETRY
+            speech = reply or self._message("retry")
 
         if await self._play(speech):
             messages.append({"role": "assistant", "content": speech})
@@ -232,7 +252,7 @@ class Dialogue:
         self.state = next_state
 
     async def _model_turn(self, turn: Turn, messages: list[dict]) -> str | None:
-        context = [system_message(self._prompt, turn.active, has_affirmation=turn.has_affirmation), *self._opening]
+        context = [system_message(self._prompt, turn.active, has_affirmation=turn.has_affirmation, language=self.language), *self._opening]
         for previous in self._history:
             context.extend(previous)
         for _ in range(MAX_MODEL_CALLS):
@@ -243,10 +263,13 @@ class Dialogue:
             if not calls:
                 if internal_text:
                     context[0] = system_message(
-                        f"{self._prompt}\n\n{TOOL_RETRY}", turn.active, has_affirmation=turn.has_affirmation,
+                        f"{self._prompt}\n\n{TOOL_RETRY}", turn.active,
+                        has_affirmation=turn.has_affirmation, language=self.language,
                     )
                     continue
-                return text.strip()[:500] if isinstance(text, str) and text.strip() else None
+                if isinstance(text, str) and text.strip() and reply_language(text, self.language) == self.language:
+                    return text.strip()[:500]
+                return None
             if internal_text:
                 message = {**message, "content": None}
             results = await self._call_tools(calls, turn)
@@ -286,7 +309,7 @@ class Dialogue:
         if name == "list_destinations" and not arguments:
             turn.listed = True
             places = [
-                {"id": place.id, "name": place.name, "aliases": place.aliases}
+                {"id": place.id, "name": self._name(place), "aliases": place.aliases}
                 for place in self._destinations.values()
             ]
             return {"status": "ok", "destinations": places}
@@ -298,9 +321,11 @@ class Dialogue:
             proposed = self._resolve_destination(arguments["destination_id"])
             if turn.has_affirmation and proposed is not self._candidate:
                 return {"status": "error", "reason": "affirmation_refers_to_current_destination"}
+            if turn.refused and proposed is not None and proposed is self._candidate:
+                return {"status": "error", "reason": "destination_was_declined"}
             turn.proposed = proposed
             if turn.proposed is not None:
-                return {"status": "proposed", "name": turn.proposed.name, "confirmation": "program_will_ask"}
+                return {"status": "proposed", "name": self._name(turn.proposed), "confirmation": "program_will_ask"}
             return {"status": "error", "reason": "unknown_destination"}
         if name == "cancel_destination" and not arguments:
             if turn.has_affirmation:
@@ -317,7 +342,7 @@ class Dialogue:
         text = unicodedata.normalize("NFKC", label).strip().casefold()
         matches = [
             place for place in self._destinations.values()
-            if any(text == unicodedata.normalize("NFKC", name).casefold() for name in (place.id, place.name, *place.aliases))
+            if any(text == name for name in self._labels(place))
         ]
         return matches[0] if len(matches) == 1 else None
 
@@ -334,35 +359,28 @@ class Dialogue:
         except (RuntimeError, TimeoutError):
             outcome = "unknown"
         turn.receipt = outcome if outcome in ("accepted", "rejected") else "unknown"
-        return {"status": turn.receipt, "name": active.destination.name}
-
-    def _can_confirm(self, text: str, destination_id: str) -> bool:
-        normalized = unicodedata.normalize("NFKC", text).casefold()
-        return bool(CONSENT.search(normalized)) and not (
-            HESITATION.search(normalized) or self._mentions_other_destination(normalized, destination_id)
-        )
-
-    def _mentions_other_destination(self, text: str, active_id: str) -> bool:
-        active = self._destinations[active_id]
-        if any(self._resolve_destination(code) is not active for code in DESTINATION_CODE.findall(text)):
-            return True
-        for place in self._destinations.values():
-            if place.id == active_id:
-                continue
-            for label in (place.id, place.name, *place.aliases):
-                normalized = unicodedata.normalize("NFKC", label).casefold()
-                if not normalized:
-                    continue
-                if normalized.isascii():
-                    if re.search(rf"(?<![a-z0-9]){re.escape(normalized)}(?![a-z0-9])", text):
-                        return True
-                elif normalized in text:
-                    return True
-        return False
+        return {"status": turn.receipt, "name": self._name(active.destination)}
 
     @staticmethod
-    def _confirmation_speech(destination: Destination, reply: str | None) -> str:
-        question = f"{destination.name}へご案内してもよろしいですか？"
+    def _labels(place: Destination) -> set[str]:
+        english_name = destination_name("en", place.name, place.id)
+        return {
+            unicodedata.normalize("NFKC", label).casefold().strip()
+            for label in (place.id, place.name, english_name, *place.aliases) if label.strip()
+        }
+
+    def _can_confirm(self, text: str, place: Destination) -> bool:
+        normalized = unicodedata.normalize("NFKC", text).casefold()
+        if "¤" in normalized or "?" in normalized:
+            return False
+        labels = "|".join(re.escape(label) for label in sorted(self._labels(place), key=len, reverse=True))
+        spoken = re.sub(rf"(?<![a-z0-9])(?:{labels})(?![a-z0-9])", "¤", normalized)
+        words = " ".join(re.sub(r"[、,。.!?]+", " ", spoken).split())
+        compact = words.replace(" ", "")
+        return bool(JAPANESE_YES.fullmatch(compact) or CHINESE_YES.fullmatch(compact) or ENGLISH_YES.fullmatch(words))
+
+    def _confirmation_speech(self, destination: Destination, reply: str | None) -> str:
+        question = self._message("confirm", name=self._name(destination))
         statements = re.split(r"(?<=[。！？!?])", reply or "")
         intro = "".join(
             part.strip() for part in statements
@@ -370,11 +388,10 @@ class Dialogue:
         )
         return f"{intro}\n{question}" if intro else question
 
-    @staticmethod
-    def _receipt(turn: Turn) -> tuple[str, State]:
+    def _receipt(self, turn: Turn) -> tuple[str, State]:
         if turn.receipt == "accepted":
             assert turn.active is not None
-            return f"{turn.active.destination.name}への案内を依頼しました。", State.COMPLETE
+            return self._message("accepted", name=self._name(turn.active.destination)), State.COMPLETE
         if turn.receipt == "rejected":
-            return "行き先を送れませんでした。もう一度、行きたい場所を教えてください。", State.CHOOSE
-        return "送信結果を確認できませんでした。その場でお待ちください。", State.UNKNOWN
+            return self._message("rejected"), State.CHOOSE
+        return self._message("unknown"), State.UNKNOWN

@@ -25,13 +25,13 @@ class OpenRouterHTTPError(RuntimeError):
 
 
 class OpenRouterClient:
-    def __init__(self, key, model, stt_model, tts_model, voice, *, stt_language=""):
+    def __init__(self, key, model, stt_model, tts_model, voice, *, stt_language="", voice_zh="zf_xiaobei", voice_en="af_heart"):
         self.key = key
         self.model = model
         self.stt_model = stt_model
         self.stt_language = stt_language
         self.tts_model = tts_model
-        self.voice = voice
+        self.voices = {"ja": voice, "zh": voice_zh, "en": voice_en}
 
     @classmethod
     def from_env(cls):
@@ -56,6 +56,8 @@ class OpenRouterClient:
             setting("OPENROUTER_TTS_MODEL", "hexgrad/kokoro-82m"),
             setting("TTS_VOICE_JA", "jf_alpha"),
             stt_language=setting("OPENROUTER_STT_LANGUAGE"),
+            voice_zh=setting("TTS_VOICE_ZH", "zf_xiaobei"),
+            voice_en=setting("TTS_VOICE_EN", "af_heart"),
         )
 
     def _post(self, path, payload, *, timeout):
@@ -127,11 +129,11 @@ class OpenRouterClient:
             raise RuntimeError("OpenRouter returned an invalid transcript.")
         return text.strip()
 
-    async def synthesize(self, text):
+    async def synthesize(self, text, *, language="ja"):
         audio, content_type = await asyncio.to_thread(
             self._post,
             "audio/speech",
-            {"model": self.tts_model, "voice": self.voice, "input": text, "response_format": "mp3"},
+            {"model": self.tts_model, "voice": self.voices[language], "input": text, "response_format": "mp3"},
             timeout=25,
         )
         if not audio or content_type not in {"audio/mpeg", "audio/mp3", "application/octet-stream"}:

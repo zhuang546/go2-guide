@@ -5,7 +5,7 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from interaction.LLM.browser import GUIDANCE_CUES, DemoSession, RequestError, _japanese_speech
+from interaction.LLM.browser import GUIDANCE_CUES, GUIDANCE_TRANSLATIONS, DemoSession, RequestError, _spoken_text
 from interaction.LLM.demo import DESTINATIONS
 from interaction.LLM.dialogue import MAX_MODEL_CALLS, Dialogue, State
 
@@ -42,6 +42,7 @@ class ScriptedClient:
         self.responses = deque(responses)
         self.messages = []
         self.speech_inputs = []
+        self.speech_languages = []
 
     async def chat(self, messages, tools):
         self.messages.append(messages)
@@ -51,8 +52,9 @@ class ScriptedClient:
     async def transcribe(self, recording, audio_format):
         return recording.decode()
 
-    async def synthesize(self, text):
+    async def synthesize(self, text, *, language="ja"):
         self.speech_inputs.append(text)
+        self.speech_languages.append(language)
         return b"demo audio"
 
 
@@ -191,9 +193,40 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
 
     def test_tts_readings_only_replace_complete_labels(self):
         self.assertEqual(
-            _japanese_speech("地点 Ａ、Ｂ地点、Bです。LABとB12、地点Cもあります。"),
+            _spoken_text("地点 Ａ、Ｂ地点、Bです。LABとB12、地点Cもあります。", "ja"),
             "エーの地点、ビーの地点、ビーです。LABとB12、地点Cもあります。",
         )
+        self.assertEqual(_spoken_text("地点A和地点B。", "zh"), "地点艾和地点比。")
+        self.assertEqual(_spoken_text("Location A and location B.", "en"), "Location A and location B.")
+
+    async def test_speech_and_guidance_follow_the_latest_language(self):
+        client = ScriptedClient(answer("你好，我是Go2。"), propose("Location B"), answer("Location B."), confirm)
+        session = DemoSession(DESTINATIONS, client)
+        await session.start()
+        await self.play(session, (await self.wait_for_speech(session))[0])
+        self.assertEqual(client.speech_languages[-1], "ja")
+        await session.turn("你好，请问你叫什么？".encode(), "audio/webm")
+        reply, _ = await self.wait_for_speech(session)
+        self.assertEqual(reply["text"], "你好，我是Go2。")
+        self.assertEqual(client.speech_languages[-1], "zh")
+        await self.play(session, reply)
+        await session.turn(b"Please take me to location B.", "audio/webm")
+        proposal, _ = await self.wait_for_speech(session)
+        self.assertIn("May I guide you to Location B?", proposal["text"])
+        self.assertEqual(client.speech_languages[-1], "en")
+        await self.play(session, proposal)
+        await session.turn(b"Yes, please take me to location B.", "audio/webm")
+        receipt, _ = await self.wait_for_speech(session)
+        self.assertIn("submitted the guidance request for Location B", receipt["text"])
+        with patch("interaction.LLM.browser.GUIDANCE_CUES", [(0, text) for _, text in GUIDANCE_CUES]):
+            await session.played(receipt["id"], True)
+            for expected in GUIDANCE_TRANSLATIONS["en"]:
+                cue, _ = await self.wait_for_speech(session)
+                self.assertEqual(cue["text"], expected)
+                await session.played(cue["id"], True)
+            await asyncio.wait_for(session.operation, 1)
+        self.assertEqual(client.speech_languages[-6:], ["en"] * 6)
+        self.assertEqual([context(messages)["response_language"] for messages in client.messages], ["zh", "en", "en", "en"])
 
 
 class DialogueTests(unittest.IsolatedAsyncioTestCase):
@@ -241,6 +274,8 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
             "はい、地点Cへお願いします",
             "好的，不过先不要走。",
             "好的，先换成地点B。",
+            "Yes, but please wait.",
+            "Yes?",
             "天気はどう？",
         ):
             with self.subTest(text=text):
@@ -255,10 +290,10 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("開始しました", spoken[-1])
 
     async def test_chinese_confirmation_produces_one_handoff(self):
-        client = ScriptedClient(propose("B"), answer("地点Bへご案内しますね。"), confirm)
+        client = ScriptedClient(propose("B"), answer("我现在带你去地点B。"), confirm)
         dialogue, spoken, submitted = self.dialogue(client)
         await dialogue.on_text("我想去地点B。")
-        self.assertEqual(spoken[-1], "地点Bへご案内してもよろしいですか？")
+        self.assertEqual(spoken[-1], "请确认，要我带你去地点B吗？")
         self.assertEqual(submitted, [])
         await dialogue.on_text("好的,拜托了。")
         self.assertTrue(context(client.messages[-1])["active_confirmation"]["has_affirmation"])
@@ -298,7 +333,7 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         await dialogue.on_text("好的，拜托了。")
         self.assertEqual(submitted, [])
         self.assertEqual(dialogue.state, State.CONFIRM)
-        self.assertIn("地点Bへご案内してもよろしいですか？", spoken[-1])
+        self.assertIn("请确认，要我带你去地点B吗？", spoken[-1])
         self.assertNotIn("tool_code", spoken[-1])
 
     async def test_chat_only_reply_during_confirmation_reopens_the_window(self):
@@ -397,6 +432,26 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         results = [json.loads(message["content"]) for message in client.messages[-1][-2:]]
         self.assertEqual([result["reason"] for result in results], ["one_destination_action_per_utterance"] * 2)
         self.assertEqual(submitted, [])
+
+    async def test_explicit_refusals_clear_the_target_even_if_model_requests_confirmation(self):
+        for text in (
+            "はい、結構です。案内は要りません。",
+            "好的，不过不需要带路。",
+            "Yes, thanks, I don't need guidance.",
+        ):
+            with self.subTest(text=text):
+                client = ScriptedClient(
+                    propose("A"), answer("わかりました。"), confirm, answer("案内を開始しました。"), answer("どこへ行きますか？"),
+                )
+                dialogue, spoken, submitted = self.dialogue(client)
+                await dialogue.on_text("Aに行きたい")
+                await dialogue.on_text(text)
+                self.assertFalse(context(client.messages[2])["active_confirmation"]["has_affirmation"])
+                self.assertEqual(dialogue.state, State.CHOOSE)
+                self.assertNotIn("開始しました", spoken[-1])
+                await dialogue.on_text("はい")
+                self.assertEqual(dialogue.state, State.CHOOSE)
+                self.assertEqual(submitted, [])
 
     async def test_tool_loop_is_bounded(self):
         client = ScriptedClient(*(request_tools(call("list_destinations")) for _ in range(MAX_MODEL_CALLS)))

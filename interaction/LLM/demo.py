@@ -9,8 +9,8 @@ from .openrouter import OpenRouterClient
 
 
 DESTINATIONS = (
-    Destination("A", "地点A", ("A地点", "エー", "エー地点", "エーの地点"), x=1.0, y=0.0, yaw=0.0),
-    Destination("B", "地点B", ("B地点", "ビー", "ビー地点", "ビーの地点", "BE"), x=2.0, y=0.0, yaw=0.0),
+    Destination("A", "地点A", ("A地点", "エー", "エー地点", "エーの地点", "地点艾", "地点爱"), x=1.0, y=0.0, yaw=0.0),
+    Destination("B", "地点B", ("B地点", "ビー", "ビー地点", "ビーの地点", "BE", "地点比", "地点笔"), x=2.0, y=0.0, yaw=0.0),
 )
 
 

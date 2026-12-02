@@ -17,6 +17,7 @@ from threading import Thread
 from uuid import uuid4
 
 from .dialogue import Dialogue, State
+from .speech import MESSAGES
 
 
 AUDIO_FORMATS = {
@@ -35,22 +36,46 @@ GUIDANCE_CUES = (
     (1.1, "そのまま三メートルほど、まっすぐ進んでください。"),
     (1.4, "目的地に到着しました。"),
 )
-SPEECH_LETTERS = {"A": "エー", "B": "ビー"}
+GUIDANCE_TRANSLATIONS = {
+    "zh": (
+        "请直走大约十米。",
+        "有行人经过，请停下等候。",
+        "可以继续了。请直走大约五米。",
+        "请向左转。",
+        "请继续直走大约三米。",
+        "已到达目的地。",
+    ),
+    "en": (
+        "Go straight for about ten meters.",
+        "Someone is passing. Please stop and wait.",
+        "You can continue now. Go straight for about five meters.",
+        "Please turn left.",
+        "Continue straight for about three meters.",
+        "You have arrived at your destination.",
+    ),
+}
+SPEECH_LETTERS = {"ja": {"A": "エー", "B": "ビー"}, "zh": {"A": "艾", "B": "比"}}
+ROBOT_READING = {"ja": "ゴーツー", "zh": "勾兔"}
 SPEECH_TOKEN = re.compile(
     r"(?P<prefix>地点[ \t　]*)?(?P<label>[A-Za-z0-9_Ａ-Ｚａ-ｚ０-９＿]+)(?P<suffix>[ \t　]*地点)?"
 )
 
 
-def _japanese_speech(text):
+def _spoken_text(text, language):
+    if language == "en":
+        return text
+
     def pronounce(match):
         label = unicodedata.normalize("NFKC", match["label"])
         is_place = match["prefix"] or match["suffix"]
         if label.casefold() == "go2" and not is_place:
-            return "ゴーツー"
-        reading = SPEECH_LETTERS.get(label)
-        if reading is None:
+            return ROBOT_READING[language]
+        reading = SPEECH_LETTERS[language].get(label)
+        if not reading:
             return match[0]
-        return f"{reading}の地点" if is_place else reading
+        if not is_place:
+            return reading
+        return f"{reading}の地点" if language == "ja" else f"地点{reading}"
 
     return SPEECH_TOKEN.sub(pronounce, text)
 
@@ -71,7 +96,7 @@ class DemoSession:
         self.operation = None
         self.playback = None
         self.guidance_state = None
-        self.guidance_audio = None
+        self.guidance_audio = {}
         self.events = []
 
     def _emit(self, event_type, **fields):
@@ -120,7 +145,7 @@ class DemoSession:
     async def _transcribe_turn(self, recording, audio_format, received_at):
         transcript = await self.client.transcribe(recording, audio_format)
         if not transcript.strip():
-            self._emit("error", text="聞き取れませんでした。もう一度お話しください。")
+            self._emit("error", text=MESSAGES[self.dialogue.language]["unheard"])
             return
         self._emit("transcript", text=transcript)
         await self.dialogue.on_text(transcript, received_at=received_at)
@@ -138,7 +163,8 @@ class DemoSession:
 
     async def _speak(self, text):
         try:
-            audio = await self.client.synthesize(_japanese_speech(text))
+            language = self.dialogue.language
+            audio = await self.client.synthesize(_spoken_text(text, language), language=language)
             await self._play_audio(text, audio)
         except RuntimeError as error:
             self._emit("error", text=str(error))
@@ -147,17 +173,20 @@ class DemoSession:
     async def _play_guidance(self):
         self.guidance_state = "guiding"
         self._emit("state", state=self._state())
+        language = self.dialogue.language
+        texts = GUIDANCE_TRANSLATIONS.get(language, tuple(text for _, text in GUIDANCE_CUES))
+        cues = tuple((delay, text) for (delay, _), text in zip(GUIDANCE_CUES, texts))
         try:
-            if self.guidance_audio is None:
+            if language not in self.guidance_audio:
                 audio = await asyncio.gather(
-                    *(self.client.synthesize(text) for _, text in GUIDANCE_CUES),
+                    *(self.client.synthesize(text, language=language) for _, text in cues),
                     return_exceptions=True,
                 )
                 for clip in audio:
                     if isinstance(clip, BaseException):
                         raise clip
-                self.guidance_audio = audio
-            for (delay, text), clip in zip(GUIDANCE_CUES, self.guidance_audio):
+                self.guidance_audio[language] = audio
+            for (delay, text), clip in zip(cues, self.guidance_audio[language]):
                 await asyncio.sleep(delay)
                 await self._play_audio(text, clip)
         except RuntimeError:
