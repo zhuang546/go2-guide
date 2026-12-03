@@ -8,7 +8,7 @@ import signal
 import time
 
 from map_model import DestinationRegistry, parse_request
-from motion_guard import route_budget
+from motion_guard import MAX_LINEAR_MPS, route_budget
 
 
 def create_node_class():
@@ -26,9 +26,14 @@ def create_node_class():
     import tf2_ros
 
     class DestinationNode(Node):
-        def __init__(self, registry, live):
+        def __init__(self, registry, live, max_linear=MAX_LINEAR_MPS, hold_topic=''):
             super().__init__('go2_destination_navigation')
             self.registry, self.live = registry, live
+            self.max_linear = max_linear
+            # 障害物担当の監視（perception_monitor）。Noneなら確認しない。
+            self.perception_ready_reason = None
+            # 人の通過待ち（hold）の間は走行の制限時間を進めない。
+            self.hold, self.hold_time, self.last_tick = False, -math.inf, time.monotonic()
             self.config = registry.config
             self.frame = self.config.get('frame_id', 'map')
             self.base = self.config.get('base_frame', 'base_link')
@@ -53,6 +58,8 @@ def create_node_class():
             self.create_subscription(String, '/go2_nav/destination', self.on_request, 10)
             self.create_subscription(Bool, '/go2_nav/cancel', lambda m: self.cancel('user_cancel') if m.data else None, 10)
             self.create_subscription(String, '/go2_nav/bridge_status', self.on_bridge_status, 10)
+            if hold_topic:
+                self.create_subscription(Bool, hold_topic, self.on_hold, 10)
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
             self.create_subscription(OccupancyGrid, '/map', self.on_map, qos)
             self.create_timer(.1, self.tick)
@@ -72,8 +79,15 @@ def create_node_class():
             except (ValueError, TypeError):
                 pass
 
+        def on_hold(self, msg):
+            self.hold, self.hold_time = bool(msg.data), time.monotonic()
+
         def ready_reason(self, check_bridge=True):
             try:
+                if self.perception_ready_reason is not None:
+                    reason = self.perception_ready_reason()
+                    if reason:
+                        return reason
                 if not self.lifecycle_ready:
                     return 'Nav2の全ノードが有効になるまで待っています'
                 self.current_pose()
@@ -202,7 +216,8 @@ def create_node_class():
                     if not path.poses:
                         raise ValueError('計画結果の経路が空です')
                     points = [(p.pose.position.x, p.pose.position.y) for p in path.poses]
-                    length, self.drive_timeout = route_budget(points, float(self.config.get('navigation_timeout', 180)))
+                    length, self.drive_timeout = route_budget(points, float(self.config.get('navigation_timeout', 180)),
+                                                            self.max_linear)
                     self.path_pub.publish(path)
                     self.publish_status('planned', pose_count=len(path.poses), destination=self.goal,
                                         path_length_m=length, navigation_timeout_s=self.drive_timeout)
@@ -251,6 +266,11 @@ def create_node_class():
                     self.publish_status('cancel_error', reason=str(exc))
 
         def tick(self):
+            now = time.monotonic()
+            if self.phase == 'navigating' and self.hold and now - self.hold_time <= 1.:
+                # 人が通り過ぎるのを待っている時間は走行時間に数えない。
+                self.started += now - self.last_tick
+            self.last_tick = now
             if self.phase in ('planning', 'navigating'):
                 try:
                     self.current_pose()

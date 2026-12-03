@@ -1,7 +1,7 @@
 """人の前で停止・再開し、人以外は迂回地点の手前で1回だけ通知することを確認する。"""
 
 from go2_perception.obstacle_policy import (
-    MOVING_OBSTACLE, PATH_CLEAR, STATIC_OBSTACLE, GuardConfig, ObstaclePolicy, assess, in_corridor,
+    MOVING_OBSTACLE, PATH_CLEAR, SLOW_DOWN, STATIC_OBSTACLE, GuardConfig, ObstaclePolicy, assess, in_corridor,
 )
 
 CONFIG = GuardConfig()
@@ -88,3 +88,41 @@ def test_person_caused_detour_is_not_called_static_obstacle():
     assert policy.update(2.1, True, False, False, (5.0, 1.0, 1.5)) == [STATIC_OBSTACLE]
     policy = ObstaclePolicy(CONFIG)
     assert policy.update(0.0, True, True, True, (5.0, 1.0, 1.5)) == [MOVING_OBSTACLE]
+
+
+def test_non_person_obstacle_slows_down_and_recovers():
+    policy = ObstaclePolicy(CONFIG)
+    assert policy.speed_scale == 1.0
+    assert policy.update(0.0, True, False, False, obstacle_distance=3.0) == []
+    assert policy.update(1.0, True, False, False, obstacle_distance=1.0) == [SLOW_DOWN]
+    assert policy.speed_scale == CONFIG.slow_scale
+    # 離れても slow_release_time までは減速を保つ。
+    assert policy.update(1.5, True, False, False, obstacle_distance=3.0) == []
+    assert policy.slow is True
+    policy.update(1.0 + CONFIG.slow_release_time, True, False, False, obstacle_distance=3.0)
+    assert policy.slow is False and policy.speed_scale == 1.0
+    # 迂回地点が近い場合も減速する。迂回の案内（STATIC_OBSTACLE）と重ねて減速は案内しない。
+    assert policy.update(4.0, True, False, False, detour=(1.0, 1.0, 5.0), obstacle_distance=None) == []
+    assert policy.update(5.0, True, False, False, detour=(1.0, 1.0, 1.0)) == [STATIC_OBSTACLE]
+    assert policy.slow is True
+
+
+def test_person_stops_instead_of_slow_announcement():
+    policy = ObstaclePolicy(CONFIG)
+    events = policy.update(0.0, True, True, True, obstacle_distance=1.0)
+    assert events == [MOVING_OBSTACLE]
+    assert policy.blocked and policy.slow
+    # 人が去っても、人を見た直後は「ゆっくり進みます」とは言わない（再開の案内がある）。
+    assert policy.update(CONFIG.clear_time, True, False, False, obstacle_distance=1.0) == [PATH_CLEAR]
+
+
+def test_slow_announcement_respects_cooldown_and_navigation():
+    policy = ObstaclePolicy(CONFIG)
+    assert policy.update(0.0, False, False, False, obstacle_distance=0.5) == []   # 案内前は話さない
+    assert policy.slow is True
+    policy.update(10.0, True, False, False, obstacle_distance=5.0)
+    assert policy.update(20.0, True, False, False, obstacle_distance=0.8) == [SLOW_DOWN]
+    policy.update(25.0, True, False, False, obstacle_distance=5.0)
+    assert policy.slow is False
+    assert policy.update(25.5, True, False, False, obstacle_distance=0.8) == []    # cooldown中
+    assert policy.slow is True

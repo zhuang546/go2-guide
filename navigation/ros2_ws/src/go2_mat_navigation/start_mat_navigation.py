@@ -10,6 +10,7 @@ import time
 
 from map_model import DestinationRegistry
 from mat_navigate import CONFIG
+from motion_guard import MAX_LINEAR_MPS
 from navigate import Children
 
 ROOT = Path(__file__).resolve().parent
@@ -25,7 +26,8 @@ def commands(args):
         raise ValueError('向きは有限の数値にしてください')
     initial = [str(point['x']), str(point['y']), str(math.radians(args.yaw_deg))]
     return [('initial_pose_anchor.py', ['--initial', *initial]),
-            ('start_nav2.py', ['--config', str(Path(args.config).resolve()), '--scan-topic', args.scan_topic, '--odom-topic', args.odom_topic])]
+            ('start_nav2.py', ['--config', str(Path(args.config).resolve()), '--scan-topic', args.scan_topic, '--odom-topic', args.odom_topic,
+                               '--max-speed', str(args.max_speed), '--progress-timeout', str(args.progress_timeout)])]
 
 
 def main(argv=None):
@@ -39,6 +41,8 @@ def main(argv=None):
     p.add_argument('--odom-topic')
     p.add_argument('--prepare-go2-inputs', action='store_true', help='実機設定のLiDAR・Scan・Odometry TFも起動する')
     p.add_argument('--config', default=str(CONFIG))
+    p.add_argument('--max-speed', type=float, default=MAX_LINEAR_MPS, help='Nav2の前進速度の上限[m/s]')
+    p.add_argument('--progress-timeout', type=float, default=15.0, help='Nav2が進捗なしで中止するまでの秒数')
     p.add_argument('--dry-run', action='store_true', help='起動内容を表示するだけ。ROS不要')
     args = p.parse_args(argv)
     children, previous = Children(), {}

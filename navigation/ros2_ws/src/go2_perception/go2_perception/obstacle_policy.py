@@ -6,6 +6,9 @@
 - それ以外の障害物（YOLOが知らない箱も含む）はNav2のcostmapが迂回する。
   turn_guideが推定した迂回の原因地点にstatic_announce_distance以内まで近づいたら、
   近くに人がいない場合だけSTATIC_OBSTACLEを1回出す。
+- 人で停止していない間に、前方のLiDAR距離または迂回の原因地点がslow_distance以内なら減速する
+  （speed_scale=slow_scale）。減速に入ったときSLOW_DOWNを出す（slow_announce_cooldown秒に1回まで）。
+  離れてからslow_release_time秒で元の速度に戻す。
 イベント名はinteraction/go2_voice/dialogue.pyのon_navigation_eventの語彙と同じにする。
 """
 
@@ -15,6 +18,7 @@ from math import cos, hypot, radians, sin
 MOVING_OBSTACLE = "MOVING_OBSTACLE"
 PATH_CLEAR = "PATH_CLEAR"
 STATIC_OBSTACLE = "STATIC_OBSTACLE"
+SLOW_DOWN = "SLOW_DOWN"
 
 
 @dataclass(frozen=True)
@@ -31,6 +35,11 @@ class GuardConfig:
     clear_time: float = 1.5             # 塞ぐ人がこの秒数いなければ再開
     person_memory: float = 2.0          # 人を見てからこの秒数は静的障害物と言わない
     same_obstacle_radius: float = 1.0   # 通知済み地点からこれ以内の迂回は同じ障害物とみなす[m]
+    # 人以外の障害物の手前での減速。
+    slow_distance: float = 1.2          # 前方の障害物（LiDAR）・迂回地点がこれ以内なら減速[m]
+    slow_scale: float = 0.5             # 減速中の前進速度の倍率（0〜1）
+    slow_release_time: float = 1.5      # 障害物が離れてからこの秒数で元の速度に戻す
+    slow_announce_cooldown: float = 10.0  # SLOW_DOWNを再び出すまでの最短秒数
 
 
 def in_corridor(obj, width, height, center_fraction, min_height_ratio,
@@ -82,11 +91,19 @@ class ObstaclePolicy:
         self._last_blocking = self._last_person = float("-inf")
         self._announced_block = False
         self._announced_points = []
+        self.slow = False
+        self._last_near = self._last_slow_announce = float("-inf")
 
-    def update(self, now, executing, blocking, nearby, detour=None):
-        """detourは(x, y, distance_m)またはNone。今回出す案内イベントのリストを返す。
+    @property
+    def speed_scale(self):
+        """前進速度の倍率。停止はholdで別に行うので、ここでは減速だけを表す。"""
+        return min(1.0, max(0.0, self.config.slow_scale)) if self.slow else 1.0
 
-        blocked（停止）は案内中かどうかに関係なく更新する。イベントは案内中（EXECUTING）だけ出す。
+    def update(self, now, executing, blocking, nearby, detour=None, obstacle_distance=None):
+        """detourは(x, y, distance_m)またはNone。obstacle_distanceは前方の最近距離[m]またはNone。
+
+        今回出す案内イベントのリストを返す。blocked（停止）とslow（減速）は案内中かどうかに関係なく
+        更新する。イベントは案内中（EXECUTING）だけ出す。
         """
         c = self.config
         if blocking:
@@ -95,6 +112,13 @@ class ObstaclePolicy:
             self.blocked = False
         if blocking or nearby:
             self._last_person = now
+        distances = [d for d in (obstacle_distance, detour[2] if detour is not None else None)
+                     if d is not None and d >= 0.0]
+        was_slow = self.slow
+        if distances and min(distances) <= c.slow_distance:
+            self.slow, self._last_near = True, now
+        elif self.slow and now - self._last_near >= c.slow_release_time:
+            self.slow = False
         if not executing:
             # 案内していない間は話さない。次のgoalでは同じ障害物も改めて通知する。
             self._announced_block = False
@@ -114,4 +138,10 @@ class ObstaclePolicy:
                         for x, y in self._announced_points)):
             self._announced_points.append((detour[0], detour[1]))
             events.append(STATIC_OBSTACLE)
+        # 減速の案内は、人で止まっている間・人の近く・迂回の案内と同時には出さない（人は別の案内がある）。
+        if (self.slow and not was_slow and not self.blocked and STATIC_OBSTACLE not in events
+                and now - self._last_person > c.person_memory
+                and now - self._last_slow_announce >= c.slow_announce_cooldown):
+            self._last_slow_announce = now
+            events.append(SLOW_DOWN)
         return events

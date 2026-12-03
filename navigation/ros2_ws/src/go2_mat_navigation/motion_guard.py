@@ -1,8 +1,25 @@
 """Pure command checks, shared by the real bridge and tests."""
 import math
 
-MAX_LINEAR_MPS = .23
+MAX_LINEAR_MPS = .23        # 既定の前進上限（実機で確認済みの値）
 MAX_YAW_RAD_S = .4
+MIN_SPEED_MPS, SPEED_CEILING_MPS = .05, .5   # --max-speedで指定できる範囲
+
+
+def checked_speed(value):
+    """--max-speedの値を検査して返す。範囲外・非数は走行させない。"""
+    value = float(value)
+    if not math.isfinite(value) or not MIN_SPEED_MPS <= value <= SPEED_CEILING_MPS:
+        raise ValueError(f'前進速度は{MIN_SPEED_MPS}〜{SPEED_CEILING_MPS} m/sで指定してください: {value}')
+    return value
+
+
+def scaled_velocity(velocity, hold, speed_scale):
+    """人の通過待ち（hold）では止め、人以外の障害物の手前ではspeed_scaleで前進だけ減速する。"""
+    if velocity is None or hold:
+        return None
+    scale = speed_scale if math.isfinite(speed_scale) else 0.
+    return (velocity[0] * min(1., max(0., scale)), velocity[1])
 
 
 def allowed_velocity(now, command, command_time, state_time, scan_time, active_time, active,
@@ -18,9 +35,9 @@ def allowed_velocity(now, command, command_time, state_time, scan_time, active_t
     return (max(-max_linear, min(max_linear, x)), max(-max_yaw, min(max_yaw, az)))
 
 
-def route_budget(points, ceiling):
+def route_budget(points, ceiling, max_linear=MAX_LINEAR_MPS):
     """経路長と、低速走行・旋回・再計画の余裕を含む移動時間の上限。"""
     length = math.fsum(math.dist(a, b) for a, b in zip(points, points[1:]))
     if not math.isfinite(length) or not math.isfinite(ceiling) or ceiling <= 0:
         raise ValueError('経路長または走行制限時間が不正です')
-    return length, min(ceiling, max(45., 40. + length / (MAX_LINEAR_MPS / 3)))
+    return length, min(ceiling, max(45., 40. + length / (max_linear / 3)))

@@ -53,6 +53,10 @@
     clear_time: 1.5                # 人がこの秒数いなければ再開
     person_memory: 2.0             # 人を見てからこの秒数は静的障害物と言わない
     same_obstacle_radius: 1.0      # 案内済み地点からこの距離以内は同じ障害物[m]
+    slow_distance: 1.2             # 前方の障害物（LiDAR）・迂回地点がこの距離以内なら減速[m]（人は停止）
+    slow_scale: 0.5                # 減速中の前進速度の倍率
+    slow_release_time: 1.5         # 障害物が離れてからこの秒数で元の速度に戻す
+    slow_announce_cooldown: 10.0   # 減速の案内（SLOW_DOWN）を再び出すまでの秒数
     detection_timeout: 1.0         # 検出がこの秒数届かなければCAMERA_STALE
     input_timeout: 1.0
     rate: 5.0
@@ -61,3 +65,9 @@
   ros__parameters:
     rate: 10.0                     # 配信の最大回数/秒（YOLOはmax_rateでさらに間引く）
     optical_frame: go2_camera_optical_frame
+
+# 進行方向・障害物・到着の案内（日本語の文言はgo2_perception/announcer.pyのPHRASES）。
+/**/guide_hud:
+  ros__parameters:
+    direction_settle_time: 1.0     # 進行方向がこの秒数続いたら読み上げる（再計画による揺れを無視）
+    image_rate: 2.0                # 画面（/navigation/guide_hud）の更新回数/秒（変化時は即時）

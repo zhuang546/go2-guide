@@ -37,6 +37,7 @@ setup(
             "gst_camera = go2_perception.gst_camera_node:main",
             "avoid_switch = go2_perception.avoid_switch_node:main",
             "camera_probe = go2_perception.camera_probe:main",
+            "guide_hud = go2_perception.guide_hud_node:main",
         ],
     },
 )

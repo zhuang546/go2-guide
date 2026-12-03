@@ -6,7 +6,7 @@ import math
 import signal
 import time
 
-from motion_guard import allowed_velocity
+from motion_guard import MAX_LINEAR_MPS, allowed_velocity, checked_speed, scaled_velocity
 from sport_lease import SportLease
 
 
@@ -17,9 +17,16 @@ def main():
     parser.add_argument('--state-topic', default='/sportmodestate')
     parser.add_argument('--scan-topic', default='/scan')
     parser.add_argument('--cmd-topic', default='/cmd_vel')
+    parser.add_argument('--max-speed', type=float, default=MAX_LINEAR_MPS, help='前進速度の上限[m/s]')
+    parser.add_argument('--hold-topic', default='', help='trueの間は停止（人の通過待ち）。未受信・途絶時も停止')
+    parser.add_argument('--speed-scale-topic', default='', help='前進速度の倍率（人以外の障害物の手前で減速）')
     args, ros_args = parser.parse_known_args()
     if args.sport_lease and not args.live:
         parser.error('--sport-leaseには--liveが必要です')
+    try:
+        args.max_speed = checked_speed(args.max_speed)
+    except ValueError as exc:
+        parser.error(str(exc))
     import rclpy
     from rclpy.node import Node
     from rclpy.signals import SignalHandlerOptions
@@ -28,7 +35,8 @@ def main():
     from sensor_msgs.msg import LaserScan
     from unitree_go.msg import SportModeState
     from unitree_api.msg import Request, Response
-    from std_msgs.msg import Bool, String
+    from std_msgs.msg import Bool, Float32, String
+    GUARD_TIMEOUT, STALE_SCALE = 1.0, .5
 
     class Bridge(Node):
         def __init__(self):
@@ -43,6 +51,13 @@ def main():
             self.create_subscription(SportModeState, args.state_topic, self.on_state, qos_profile_sensor_data)
             self.create_subscription(LaserScan, args.scan_topic, self.on_scan, qos_profile_sensor_data)
             self.create_subscription(Bool, '/go2_nav/active', self.on_active, 1)
+            # 障害物担当のobstacle_arbiterが5Hzで配信する。人の通過待ち中はNav2のgoalを残したまま止める。
+            self.hold, self.hold_time = True, -math.inf
+            self.speed_scale, self.scale_time = 1., -math.inf
+            if args.hold_topic:
+                self.create_subscription(Bool, args.hold_topic, self.on_hold, 1)
+            if args.speed_scale_topic:
+                self.create_subscription(Float32, args.speed_scale_topic, self.on_speed_scale, 1)
             self.create_timer(.05, self.tick)
             self.create_timer(.25, self.report)
             self.get_logger().info('LIVE: bounded Move bridge' if args.live else 'DRY RUN: no Sport Request publisher')
@@ -61,6 +76,27 @@ def main():
             usable = (bool(msg.ranges) and -.5 <= age <= .75 and 0 <= msg.range_min < msg.range_max
                       and any((math.isfinite(v) and msg.range_min <= v <= msg.range_max) or v == math.inf for v in msg.ranges))
             self.scan_time = time.monotonic() if usable else -math.inf
+
+        def on_hold(self, msg):
+            self.hold, self.hold_time = bool(msg.data), time.monotonic()
+            if self.hold:
+                self.stop()
+
+        def on_speed_scale(self, msg):
+            self.speed_scale, self.scale_time = float(msg.data), time.monotonic()
+
+        def holding(self):
+            if not args.hold_topic:
+                return False
+            return self.hold or not 0 <= time.monotonic() - self.hold_time <= GUARD_TIMEOUT
+
+        def current_scale(self):
+            if not args.speed_scale_topic:
+                return 1.
+            # 途絶したら減速側に倒す（停止判定はholdが別に行う）。
+            if not 0 <= time.monotonic() - self.scale_time <= GUARD_TIMEOUT:
+                return STALE_SCALE
+            return self.speed_scale
 
         def on_active(self, msg):
             self.active, self.active_time = bool(msg.data), time.monotonic()
@@ -107,17 +143,23 @@ def main():
                     return self.lease.failure or 'Sportリースの取得を待っています'
             elif self.pub is not None and self.count_publishers('/api/sport/request') != 1:
                 return '他のプログラムもGO2に動作指令を送信しています'
+            if args.hold_topic and not 0 <= now - self.hold_time <= GUARD_TIMEOUT:
+                return '人の検出による停止判定が未受信または古いです: ' + args.hold_topic
             return None
 
         def report(self):
             reason = self.readiness()
             self.status_pub.publish(String(data=json.dumps(dict(mode='live' if args.live else 'dry_run',
-                ready=reason is None, reason=reason, moving=self.moving), ensure_ascii=False)))
+                ready=reason is None, reason=reason, moving=self.moving, max_speed=args.max_speed,
+                hold=self.holding() if args.hold_topic else None,
+                speed_scale=self.current_scale()), ensure_ascii=False)))
 
         def tick(self):
             if self.lease is not None and self.readiness(check_lease=False) is None:
                 self.lease.tick()
-            cmd = allowed_velocity(time.monotonic(), self.command, self.cmd_time, self.state_time, self.scan_time, self.active_time, self.active)
+            cmd = allowed_velocity(time.monotonic(), self.command, self.cmd_time, self.state_time, self.scan_time,
+                                   self.active_time, self.active, max_linear=args.max_speed)
+            cmd = scaled_velocity(cmd, self.holding(), self.current_scale())
             # Multiple cmd_vel sources require operator correction, not arbitration here.
             if self.readiness() is not None:
                 cmd = None

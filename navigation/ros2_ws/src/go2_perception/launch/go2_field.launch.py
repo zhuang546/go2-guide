@@ -1,6 +1,8 @@
 """収集済みGo2の設定で、LiDAR近接・実測運動・（任意で）カメラ・YOLO・人の前での停止判定を起動する。
 
-Nav2と速度指令は起動しない。停止はobstacle_arbiterの/navigation/holdをgo2_velocity_bridgeが受けて行う。
+Nav2と速度指令は起動しない。停止はobstacle_arbiterの/navigation/holdを、人以外の障害物の手前での減速は
+/navigation/speed_scaleを、go2_velocity_bridgeが受けて行う。
+enable_hud:=true（既定）でguide_hudが進行方向・障害物・到着の案内を日本語の文言と画面（/navigation/guide_hud）にする。
 disable_builtin_avoid:=trueのときだけ、起動中はGo2内蔵の障害物回避を無効にし、終了時に戻す。
 """
 
@@ -54,6 +56,11 @@ def generate_launch_description():
         DeclareLaunchArgument("image_is_rectified", default_value="false"),
         DeclareLaunchArgument("disable_builtin_avoid", default_value="false"),
         DeclareLaunchArgument("rviz", default_value="false"),
+        DeclareLaunchArgument("enable_hud", default_value="true",
+                              description="進行方向・障害物・到着の案内文言と画面表示（guide_hud）"),
+        DeclareLaunchArgument("nav_status_topic", default_value="/go2_nav/status"),
+        DeclareLaunchArgument("model", default_value=detector["model"],
+                              description="YOLOの重み（絶対パス推奨。相対パスは起動したフォルダー基準）"),
         Node(package="tf2_ros", executable="static_transform_publisher", name="go2_recorded_lidar_tf",
              arguments=transform_args, condition=IfCondition(arg("publish_lidar_tf")),
              parameters=[{"use_sim_time": arg("use_sim_time")}]),
@@ -75,11 +82,14 @@ def generate_launch_description():
         Node(package="go2_perception", executable="object_detector", namespace="navigation", output="screen",
              condition=IfCondition(arg("enable_detector")), parameters=[config, {
                  "use_sim_time": arg("use_sim_time"), "calibration_file": arg("calibration_file"),
-                 "image_is_rectified": arg("image_is_rectified")}],
+                 "image_is_rectified": arg("image_is_rectified"), "model": arg("model")}],
              remappings=[("cloud", arg("cloud_topic")), ("image", arg("image_topic")),
                          ("camera_info", arg("camera_info_topic"))]),
         Node(package="go2_perception", executable="obstacle_arbiter", namespace="navigation", output="screen",
              condition=IfCondition(arg("enable_guard")), parameters=[config]),
+        Node(package="go2_perception", executable="guide_hud", namespace="navigation", output="screen",
+             condition=IfCondition(arg("enable_hud")), parameters=[config, {
+                 "use_sim_time": arg("use_sim_time"), "nav_status_topic": arg("nav_status_topic")}]),
         Node(package="go2_perception", executable="avoid_switch", namespace="navigation", output="screen",
              condition=IfCondition(arg("disable_builtin_avoid"))),
         Node(package="rviz2", executable="rviz2", output="screen", condition=IfCondition(arg("rviz")),
