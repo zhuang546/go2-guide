@@ -116,10 +116,15 @@ def main(args=None):
     signal.signal(signal.SIGTERM, interrupt)
     node = AvoidSwitch()
     try:
-        rclpy.spin(node)
+        # タイマーがない状態（unitree_apiなし）でもCtrl+Cを受けられるよう、短い周期で回す。
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.2)
     except KeyboardInterrupt:
         pass
     finally:
+        # ros2 launchの停止ではSIGINTが2回届くことがある。復元要求を送り終えるまで割り込ませない。
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if rclpy.ok():
             node.restore()
         node.destroy_node()

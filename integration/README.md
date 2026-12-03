@@ -1,4 +1,20 @@
-# integration：障害物案内の読み上げ（obstacle_voice）
+# integration：音声案内
+
+## guide_voice（統合起動で使う日本語の案内。推奨）
+
+`go2_perception`の`guide_hud`が`/navigation/announcement`へ出す案内（進行方向・人の前での一時停止・減速・迂回・到着・中止）を、
+事前に作った日本語のWAVでGo2のスピーカーから読み上げます。文言は`go2_perception/announcer.py`の`PHRASES`です。
+`ros2 run go2_guide guide`（`mat_navigate.py --voice go2`）が自動で起動し、Go2のWebRTCはこの1プロセスだけが使います。
+
+```bash
+ros2 run go2_guide guide_voice prepare          # 一度だけ（OpenRouterのキーとffmpegが必要）。文言を変えたら再実行
+ros2 run go2_guide guide_voice check            # WAVが揃っているか確認
+ros2 run go2_guide guide_voice run --sink local # PCのスピーカーで単体確認
+```
+
+状態は`/navigation/voice_status`（JSON）に出します。下の`obstacle_voice`・`mat_result_voice`とは同時に使いません。
+
+## obstacle_voice（障害物の3イベントだけを読み上げる単体版）
 
 navigationの`obstacle_arbiter`が`/navigation/guide_event`に出す案内イベントを、
 interaction（`interaction/go2_voice`）の文言・TTS・Go2スピーカーで読み上げます。移動指令は送りません。

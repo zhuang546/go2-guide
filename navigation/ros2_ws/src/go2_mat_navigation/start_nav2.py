@@ -6,10 +6,11 @@ import os
 from pathlib import Path
 import tempfile
 
-from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S
+from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S, checked_speed
 
 
-def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=False):
+def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=False,
+              max_linear=MAX_LINEAR_MPS, progress_timeout=15.0):
     # Keep installed BT plugin lists and Humble-specific defaults instead of guessing them.
     amcl = params['amcl']['ros__parameters']
     amcl.update(use_sim_time=False, base_frame_id='base_link', odom_frame_id='odom', global_frame_id='map',
@@ -19,12 +20,12 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
     controller = params['controller_server']['ros__parameters']
     controller.update(use_sim_time=False, controller_frequency=10.0, odom_topic=odom_topic,
                       min_x_velocity_threshold=.001, min_y_velocity_threshold=.001)
-    controller['progress_checker'].update(required_movement_radius=.1, movement_time_allowance=15.0)
+    controller['progress_checker'].update(required_movement_radius=.1, movement_time_allowance=progress_timeout)
     goal_xy_tolerance = .15
     for name in controller['goal_checker_plugins']:
         controller[name].update(xy_goal_tolerance=goal_xy_tolerance, yaw_goal_tolerance=.2)
     dwb = controller['FollowPath']
-    dwb.update(min_vel_x=0.0, max_vel_x=MAX_LINEAR_MPS, max_vel_y=0.0, min_vel_y=0.0, max_speed_xy=MAX_LINEAR_MPS,
+    dwb.update(min_vel_x=0.0, max_vel_x=max_linear, max_vel_y=0.0, min_vel_y=0.0, max_speed_xy=max_linear,
                max_vel_theta=MAX_YAW_RAD_S, acc_lim_x=.3, decel_lim_x=-.3, acc_lim_y=0.0, decel_lim_y=0.0,
                acc_lim_theta=.5, decel_lim_theta=-.5, trans_stopped_velocity=.03, xy_goal_tolerance=goal_xy_tolerance)
     for key in ('local_costmap', 'global_costmap'):
@@ -51,7 +52,7 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
         if 'NavfnPlanner' in planner[name].get('plugin', ''):
             planner[name]['use_astar'] = True
     smoother = params['velocity_smoother']['ros__parameters']
-    smoother.update(max_velocity=[MAX_LINEAR_MPS, 0.0, MAX_YAW_RAD_S], min_velocity=[0.0, 0.0, -MAX_YAW_RAD_S],
+    smoother.update(max_velocity=[max_linear, 0.0, MAX_YAW_RAD_S], min_velocity=[0.0, 0.0, -MAX_YAW_RAD_S],
                     max_accel=[.3, 0.0, .5], max_decel=[-.3, 0.0, -.5], velocity_timeout=.3,
                     odom_topic=odom_topic, feedback='OPEN_LOOP')
     behaviors = params['behavior_server']['ros__parameters']
@@ -70,7 +71,16 @@ def main():
     parser.add_argument('--odom-topic', default='/odom')
     parser.add_argument('--config', default=str(Path(__file__).parent / 'config' / 'destinations.json'))
     parser.add_argument('--print-only', action='store_true')
+    parser.add_argument('--max-speed', type=float, default=MAX_LINEAR_MPS, help='前進速度の上限[m/s]')
+    parser.add_argument('--progress-timeout', type=float, default=15.0,
+                        help='この秒数進まなければNav2が中止する（人の通過待ちを使う場合は長くする）')
     args = parser.parse_args()
+    try:
+        args.max_speed = checked_speed(args.max_speed)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not 5. <= args.progress_timeout <= 120.:
+        parser.error('--progress-timeoutは5〜120秒にしてください')
     import yaml
     from ament_index_python.packages import get_package_share_directory
     root = Path(__file__).resolve().parent
@@ -79,7 +89,8 @@ def main():
     installed = Path(get_package_share_directory('nav2_bringup')) / 'params' / 'nav2_params.yaml'
     blank_map = config.get('localization_mode') == 'initial_pose_odometry'
     params = configure(yaml.safe_load(installed.read_text()), args.scan_topic, args.odom_topic,
-                       float(config['robot_radius_plus_margin']), float(config['map']['resolution']), blank_map=blank_map)
+                       float(config['robot_radius_plus_margin']), float(config['map']['resolution']), blank_map=blank_map,
+                       max_linear=args.max_speed, progress_timeout=args.progress_timeout)
     params['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml'] = str(root / 'config' / ('navigate_mat.xml' if blank_map else 'navigate.xml'))
     if args.print_only:
         print(yaml.safe_dump(params, allow_unicode=True))

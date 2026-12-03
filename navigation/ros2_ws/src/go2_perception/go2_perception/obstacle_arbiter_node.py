@@ -2,8 +2,10 @@
 
 入力：detections（object_detectorのJSON）、proximity（lidar_proximityのJSON）、
 navigation_state（turn_guideのJSON。navigationとdetour_obstacleを使う）。
-出力：guide_event（std_msgs/String。STATIC_OBSTACLE / MOVING_OBSTACLE / PATH_CLEAR）、
-hold（std_msgs/Bool。trueの間はgo2_velocity_bridgeが停止する）、obstacle_guard（JSON状態）。
+出力：guide_event（std_msgs/String。STATIC_OBSTACLE / MOVING_OBSTACLE / PATH_CLEAR / SLOW_DOWN）、
+hold（std_msgs/Bool。trueの間はgo2_velocity_bridgeが停止する）、
+speed_scale（std_msgs/Float32。人以外の障害物の手前で前進速度に掛ける倍率。1.0は通常）、
+obstacle_guard（JSON状態）。
 速度指令は直接送らない。
 """
 
@@ -14,7 +16,7 @@ from time import monotonic
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Float32, String
 
 from go2_perception.obstacle_policy import GuardConfig, ObstaclePolicy, assess
 
@@ -39,6 +41,7 @@ class ObstacleArbiter(Node):
         self._received = {name: float("-inf") for name in INPUTS}
         self._event_pub = self.create_publisher(String, "guide_event", 10)
         self._hold_pub = self.create_publisher(Bool, "hold", 10)
+        self._speed_pub = self.create_publisher(Float32, "speed_scale", 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._status_pub = self.create_publisher(String, "obstacle_guard", latched)
         for name in INPUTS:
@@ -77,12 +80,14 @@ class ObstacleArbiter(Node):
         detour = None
         if isinstance(obstacle, dict) and obstacle.get("distance_m") is not None:
             detour = (obstacle["x"], obstacle["y"], obstacle["distance_m"])
-        for event in self._policy.update(now, executing, blocking, nearby, detour):
+        for event in self._policy.update(now, executing, blocking, nearby, detour, front):
             self._event_pub.publish(String(data=event))
             self.get_logger().info(f"案内イベント：{event}")
         self._hold_pub.publish(Bool(data=self._policy.blocked))
+        self._speed_pub.publish(Float32(data=float(self._policy.speed_scale)))
         self._status_pub.publish(String(data=json.dumps({
-            "status": status, "hold": self._policy.blocked, "person_blocking": blocking,
+            "status": status, "hold": self._policy.blocked, "slow": self._policy.slow,
+            "speed_scale": self._policy.speed_scale, "person_blocking": blocking,
             "person_near": nearby, "lidar_front_m": front, "navigation_executing": executing,
             "detour_obstacle": obstacle if isinstance(obstacle, dict) else None,
         })))

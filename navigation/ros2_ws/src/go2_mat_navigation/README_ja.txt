@@ -61,6 +61,19 @@ WAV作成にはOpenRouter設定とffmpegが必要です。走行時はWAVを再�
 再生にはGo2のWebRTC接続が必要です。他のWebRTC音声プログラムを閉じてから使用してください。
 音声でエラーが起きても、端末には走行の結果と終了コードが残ります。
 
+2c. 障害物・RViz・音声案内と一括で起動する（統合起動）
+障害物担当のgo2_perception（カメラ・YOLO、人の前での一時停止、人以外の障害物の手前での減速、
+進行方向の判定）、RVizの案内表示、日本語の音声案内を同時に起動する入口がgo2_guideパッケージです。
+  ros2 run go2_guide guide D10 F03 --speed 0.15
+詳細はnavigation/ros2_ws/src/go2_guide/README.mdを参照してください。内部では次と同じです。
+  python3 mat_navigate.py --initial-mat D10 --initial-yaw-deg 0 --initial-position-verified --goal F03 \
+    --live --map-verified --max-speed 0.15 --with-perception --rviz --voice go2
+--max-speedは前進速度の上限[m/s]（既定0.23、0.05〜0.5）で、Nav2・GO2移動変換・走行制限時間に反映します。
+--with-perceptionでは、GO2移動変換が/navigation/hold（人の通過待ち）で停止し、/navigation/speed_scaleで減速します。
+人の通過待ちの間は走行制限時間を進めず、Nav2の進捗判定も30秒まで待ちます。
+カメラ・YOLOの停止判定や音声プログラムが止まった場合は、安全のため走行を中止します。
+--voiceは到着・中止も読み上げるため、--speak-resultとは同時に使えません（Go2のWebRTCは1接続）。
+
 3. ROSなしで地図・座標・静的な経路を確認する
   python3 mat_navigate.py --list
   python3 mat_navigate.py --goal G14 --resolve-only

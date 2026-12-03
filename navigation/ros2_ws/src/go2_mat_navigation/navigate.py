@@ -14,9 +14,13 @@ import time
 import uuid
 
 from map_model import DestinationRegistry, parse_request
+from motion_guard import MAX_LINEAR_MPS, checked_speed
 from navigation_config import import_editor_config
 
 ROOT = Path(__file__).resolve().parent
+REPO_ROOT = ROOT.parents[3]
+FIELD_PROFILE = ROOT.parent / 'go2_perception' / 'config' / 'go2_field.yaml'
+HOLD_TOPIC, SPEED_SCALE_TOPIC = '/navigation/hold', '/navigation/speed_scale'
 STOP_WORDS = {'stop', 'cancel', '停止', '止まって', '止めて', 'ストップ', '取消'}
 QUIT_WORDS = {'quit', 'exit', '終了'}
 TERMINAL = {'arrived', 'plan_complete', 'failed', 'canceled', 'rejected', 'rejected_by_server', 'cancel_unconfirmed'}
@@ -38,12 +42,12 @@ class Children:
     def start(self, name, arguments):
         return self.start_command(name, [sys.executable, '-u', str(ROOT / name), *arguments])
 
-    def start_command(self, name, command):
+    def start_command(self, name, command, cwd=ROOT):
         folder = ROOT / 'logs'
         folder.mkdir(exist_ok=True)
         log = (folder / (name + '_' + str(time.time_ns()) + '.log')).open('w', encoding='utf8')
         process = subprocess.Popen(command,
-                                   cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                                   cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=(os.name == 'posix'))
         self.items.append((process, log.name))
         self.logs.append(log)
@@ -101,6 +105,21 @@ def parser():
     p.add_argument('--external-bridge', action='store_true', help='別端末で起動した同梱GO2 bridgeを使う')
     p.add_argument('--sport-lease', action='store_true', help='同梱bridgeでUnitree Sportのリースを取得する')
     p.add_argument('--speak-result', action='store_true', help='1回の実機移動の結果をGo2で日本語で読み上げる')
+    p.add_argument('--max-speed', type=float, default=MAX_LINEAR_MPS,
+                   help=f'前進速度の上限[m/s]（既定{MAX_LINEAR_MPS}）。Nav2・GO2移動変換・走行制限時間に使う')
+    p.add_argument('--with-perception', action='store_true',
+                   help='障害物担当（go2_perception）のカメラ・YOLO・人の前での停止・人以外での減速・進行方向案内を同時起動')
+    p.add_argument('--camera', choices=('none', 'gst', 'sdk2'), default='gst',
+                   help='--with-perceptionのカメラ映像の取得方法（none=既存の/camera/image_rawを使う）')
+    p.add_argument('--network-interface', default=os.environ.get('GO2_NETWORK_INTERFACE', ''),
+                   help='Go2に接続したNIC名（--camera gst/sdk2。既定は環境変数GO2_NETWORK_INTERFACE）')
+    p.add_argument('--yolo-model', default='', help='YOLOの重み。省略時はリポジトリ直下のyolo11n.pt')
+    p.add_argument('--rviz', action='store_true', help='地図・経路・YOLO映像・案内表示のRVizを開く（--with-perception）')
+    p.add_argument('--keep-builtin-avoid', action='store_true',
+                   help='Go2内蔵の障害物回避を無効にしない（既定は--live --with-perceptionの間だけ無効にし、終了時に戻す）')
+    p.add_argument('--voice', choices=('go2', 'local', 'none'),
+                   help='進行方向・障害物・到着の案内を日本語で読み上げる（go2=Go2スピーカー、local=PC、none=表示のみ）。'
+                        '--with-perceptionが必要。WebRTCは1接続にまとめる')
     p.add_argument('--state-topic', default='/sportmodestate')
     p.add_argument('--scan-topic', default='/scan')
     p.add_argument('--odom-topic', default='/odom')
@@ -129,6 +148,16 @@ def main(argv=None):
         p.error('--speak-resultには--liveと1件の目的地が必要です')
     if not math.isfinite(args.ready_timeout) or args.ready_timeout <= 0:
         p.error('準備待ち時間は正の数値にしてください')
+    try:
+        args.max_speed = checked_speed(args.max_speed)
+    except ValueError as exc:
+        p.error(str(exc))
+    if (args.rviz or args.voice) and not args.with_perception:
+        p.error('--rviz/--voiceには--with-perceptionが必要です')
+    if args.voice and args.speak_result:
+        p.error('--voiceは到着・中止も読み上げます。Go2のWebRTCは1接続なので--speak-resultと同時に使えません')
+    if args.with_perception and args.camera != 'none' and not args.network_interface:
+        p.error('--camera gst/sdk2には--network-interface（または環境変数GO2_NETWORK_INTERFACE）が必要です')
     try:
         if args.import_config:
             import_editor_config(args.import_config, args.config)
@@ -199,7 +228,15 @@ def run_ros(args, ros_args, registry, one_request):
         if sig is not None:
             previous[sig] = signal.signal(sig, interrupt)
     try:
-        node = create_node_class()(registry, args.live)
+        node = create_node_class()(registry, args.live, max_linear=args.max_speed,
+                                   hold_topic=HOLD_TOPIC if args.with_perception else '')
+        voice = None
+        if args.with_perception:
+            from perception_monitor import PerceptionMonitor, VoiceMonitor
+            # カメラ・YOLOの停止判定が正常なことを移動の条件にする（途絶したら中止）。
+            node.perception_ready_reason = PerceptionMonitor(node, require_guard=True).ready_reason
+            if args.voice:
+                voice = VoiceMonitor(node)
         lifecycle, lifecycle_call = None, None
         next_lifecycle_check = 0.
         if setup_mat or args.start_nav2:
@@ -210,10 +247,16 @@ def run_ros(args, ros_args, registry, one_request):
         until = time.monotonic() + 1
         while time.monotonic() < until:
             rclpy.spin_once(node, timeout_sec=.05)
+        if args.with_perception and any(node.count_publishers(topic) for topic in (
+                '/navigation/proximity', '/navigation/navigation_state', HOLD_TOPIC)):
+            raise RuntimeError('障害物・方向通知が既に起動しています。重複起動せず既存の構成を確認してください')
         if setup_mat or args.start_nav2:
             if node.planner.server_is_ready() or node.navigator.server_is_ready():
                 raise RuntimeError('Nav2が既に起動しています。先に既存のNav2を終了してください')
-            input_args = ['--config', str(registry.path), '--scan-topic', args.scan_topic]
+            # 人の通過待ちの間もNav2がgoalを中断しないよう、進捗の判定を長くする。
+            input_args = ['--config', str(registry.path), '--scan-topic', args.scan_topic,
+                          '--max-speed', str(args.max_speed),
+                          '--progress-timeout', '30' if args.with_perception else '15']
             if setup_mat:
                 initial_args = (['--initial-mat', args.initial_mat] if args.initial_mat
                                 else ['--initial-xy', *map(str, args.initial_xy)])
@@ -227,10 +270,19 @@ def run_ros(args, ros_args, registry, one_request):
             if node.count_publishers('/go2_nav/bridge_status') or (
                     not args.sport_lease and node.count_publishers('/api/sport/request')):
                 raise RuntimeError('既存の移動指令送信元があります。同梱bridgeを別起動している場合は--external-bridgeを指定してください')
-            bridge_args = ['--live', '--state-topic', args.state_topic, '--scan-topic', args.scan_topic, '--cmd-topic', args.cmd_topic]
+            bridge_args = ['--live', '--state-topic', args.state_topic, '--scan-topic', args.scan_topic, '--cmd-topic', args.cmd_topic,
+                           '--max-speed', str(args.max_speed)]
             if args.sport_lease:
                 bridge_args.append('--sport-lease')
+            if args.with_perception:
+                bridge_args += ['--hold-topic', HOLD_TOPIC, '--speed-scale-topic', SPEED_SCALE_TOPIC]
             children.start('go2_velocity_bridge.py', bridge_args)
+        if args.with_perception:
+            children.start_command('perception', perception_command(args, setup_mat))
+        if voice is not None:
+            # 案内の読み上げはこの1プロセスだけがGo2のWebRTCに接続する。
+            children.start_command('guide_voice', [sys.executable, '-u', '-B', '-m', 'integration.guide_voice',
+                                                   'run', '--sink', args.voice], cwd=REPO_ROOT)
         deadline, last_reason = time.monotonic() + args.ready_timeout, None
         print('現在地・地図・経路計画機能の準備を確認しています。', flush=True)
         while rclpy.ok():
@@ -245,7 +297,7 @@ def run_ros(args, ros_args, registry, one_request):
                 if not node.lifecycle_ready and lifecycle_call is None and time.monotonic() >= next_lifecycle_check:
                     if lifecycle.service_is_ready():
                         lifecycle_call = lifecycle.call_async(Trigger.Request())
-            reason = node.ready_reason()
+            reason = node.ready_reason() or (voice.ready_reason() if voice is not None else None)
             if reason is None:
                 break
             if reason != last_reason:
@@ -316,6 +368,9 @@ def run_ros(args, ros_args, registry, one_request):
                 print(label + (': ' + str(status['reason']) if status.get('reason') else ''), flush=True)
                 previous_status = signature
             if one_request is not None and submitted and status['state'] in TERMINAL:
+                if voice is not None and args.live:
+                    # 機体は既に停止済み（移動許可を取り消した後）。到着・中止の読み上げを終えてから終了する。
+                    wait_for_final_voice(node, children, voice)
                 return 0 if status['state'] in ('arrived', 'plan_complete') else 1
         return 1 if one_request is not None else 0
     except KeyboardInterrupt:
@@ -336,6 +391,43 @@ def run_ros(args, ros_args, registry, one_request):
         rclpy.try_shutdown()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+
+
+def perception_command(args, setup_mat):
+    """障害物担当のgo2_field.launch.pyの起動コマンド。LiDAR TFとScanはマット側が配信する。"""
+    import yaml
+    profile = yaml.safe_load(FIELD_PROFILE.read_text(encoding='utf-8'))
+    odom = profile['odom_topic'] if setup_mat and not args.use_existing_inputs else args.odom_topic
+    model = args.yolo_model or (str(REPO_ROOT / 'yolo11n.pt') if (REPO_ROOT / 'yolo11n.pt').is_file() else '')
+    command = ['ros2', 'launch', 'go2_perception', 'go2_field.launch.py',
+               'cloud_topic:=' + profile['cloud_topic'], 'odom_topic:=' + odom,
+               'cmd_vel_topic:=' + args.cmd_topic, 'state_topic:=' + args.state_topic,
+               'publish_lidar_tf:=false', 'enable_detector:=true', 'enable_hud:=true',
+               'camera:=' + args.camera, 'rviz:=' + str(args.rviz).lower(),
+               # 内蔵回避を切るのは、こちらが実機を動かし人の前での停止判定もある場合だけ。
+               'disable_builtin_avoid:=' + str(args.live and not args.keep_builtin_avoid).lower()]
+    if args.network_interface:
+        command.append('network_interface:=' + args.network_interface)
+    if model:
+        command.append('model:=' + model)
+    return command
+
+
+def wait_for_final_voice(node, children, voice, timeout=20.):
+    import rclpy
+    baseline = voice.played_count()
+    print('到着・中止の音声案内を再生しています。', flush=True)
+    until = time.monotonic() + timeout
+    while rclpy.ok() and time.monotonic() < until:
+        rclpy.spin_once(node, timeout_sec=.05)
+        if voice.finished_after(baseline):
+            return True
+        try:
+            children.check()
+        except RuntimeError:
+            return False
+    print('音声案内の完了を確認できませんでした。', file=sys.stderr, flush=True)
+    return False
 
 
 if __name__ == '__main__':
