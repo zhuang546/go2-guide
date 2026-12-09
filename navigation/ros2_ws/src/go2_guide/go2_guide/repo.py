@@ -35,8 +35,12 @@ def mat_dir(repo):
 
 
 def python_for(repo):
-    """音声（unitree_webrtc_connect）とYOLOの依存を入れたnavigation/.venvがあれば、それを使う。"""
-    venv = repo / "navigation" / ".venv" / "bin" / "python"
+    """音声（unitree_webrtc_connect）とYOLOの依存を入れたvenvのPython。なければ今のPython。
+
+    環境変数GO2_VENVがあればそれを優先する（Docker：/opt/go2venv。ホストのnavigation/.venvを使わないため）。
+    """
+    base = os.environ.get("GO2_VENV")
+    venv = (Path(base) if base else repo / "navigation" / ".venv") / "bin" / "python"
     return str(venv) if venv.is_file() else sys.executable
 
 
