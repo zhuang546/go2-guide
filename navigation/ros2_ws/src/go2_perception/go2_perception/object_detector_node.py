@@ -26,7 +26,7 @@ from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 from ultralytics import YOLO
 
-from go2_perception.camera_bridge import load_calibration
+from go2_perception.camera_bridge import load_calibration, scale_intrinsics
 from go2_perception.detection import AnnouncementGate, image_to_bgr, make_event
 from go2_perception.pointcloud import read_xyz
 from go2_perception.geometry import (
@@ -115,8 +115,10 @@ class ObjectDetector(Node):
         """
         if self._calibration:
             size, k, d = self._calibration
-            if size != (message.width, message.height):
-                self.get_logger().warn("画像と校正YAMLの解像度が違います。", throttle_duration_sec=5.0)
+            # gst_cameraは既定で640x360に縮小して配信する。縦横比が同じなら校正のKを換算する。
+            k = scale_intrinsics(size, k, (message.width, message.height))
+            if k is None:
+                self.get_logger().warn("画像と校正YAMLの縦横比が違います。", throttle_duration_sec=5.0)
                 return None
             return k, (d if np.any(np.abs(d) > 1e-9) else None), np.eye(3)
         info = self._info

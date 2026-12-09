@@ -43,7 +43,11 @@
 /**/obstacle_arbiter:
   ros__parameters:
     dynamic_labels: ["person"]
-    stop_distance: 2.0             # 前方この距離以内の人で停止[m]
+    person_stop: false             # false: 人でも停止せず、カメラ（YOLO）は動きに使わない（表示のみ）。減速はLiDAR、
+                                   # 回避はNav2（/scan）だけで行う（実機テスト用、2026-12-09）。
+                                   # true: 前端からstop_distance以内の人で停止し「前方に人がいるため、一時停止します」
+    stop_distance: 0.3             # 機体の前端からこの距離以内の前方の人で停止[m]（LiDARの前方距離で判定）
+    front_offset: 0.35             # base_linkから機体前端まで[m]。LiDAR距離からこれを引いた空きで判定
     corridor_half_width: 0.6       # 通路とみなす左右の半幅[m]（距離が分かる場合）
     center_fraction: 0.5           # 画像中央のこの幅の割合に枠の中心がある人を通路上とみなす
     min_height_ratio: 0.35         # 枠の高さが画像高さのこの割合以上なら近いとみなす
@@ -53,7 +57,7 @@
     clear_time: 1.5                # 人がこの秒数いなければ再開
     person_memory: 2.0             # 人を見てからこの秒数は静的障害物と言わない
     same_obstacle_radius: 1.0      # 案内済み地点からこの距離以内は同じ障害物[m]
-    slow_distance: 1.2             # 前方の障害物（LiDAR）・迂回地点がこの距離以内なら減速[m]（人は停止）
+    slow_distance: 0.3             # 前方の障害物（LiDAR）・迂回地点が機体の前端からこの距離以内なら減速[m]
     slow_scale: 0.5                # 減速中の前進速度の倍率
     slow_release_time: 1.5         # 障害物が離れてからこの秒数で元の速度に戻す
     slow_announce_cooldown: 10.0   # 減速の案内（SLOW_DOWN）を再び出すまでの秒数
@@ -64,6 +68,8 @@
 /**/gst_camera:
   ros__parameters:
     rate: 10.0                     # 配信の最大回数/秒（YOLOはmax_rateでさらに間引く）
+    output_width: 640              # 配信する解像度（Go2は1280x720）。0で元の解像度。VMのCPU負荷を下げる
+    output_height: 360             # 校正YAMLを使う場合、同じ縦横比なら解像度に合わせて自動で換算する
     optical_frame: go2_camera_optical_frame
 
 # 進行方向・障害物・到着の案内（日本語の文言はgo2_perception/announcer.pyのPHRASES）。

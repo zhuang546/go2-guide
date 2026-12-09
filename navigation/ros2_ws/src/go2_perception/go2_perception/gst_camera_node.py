@@ -7,8 +7,13 @@
 pipの`opencv-python`はGStreamer非対応のビルドなので、cv2.VideoCaptureではなく
 aptのPyGObject（python3-gi、gir1.2-gst-plugins-base-1.0）でappsinkから受け取る。
 CameraInfoは配信しない（未校正）。校正YAMLはobject_detectorのcalibration_fileで渡す。
+
+既定のpipelineはデコード直後にフレーム数（rate）と解像度（output_width×output_height、既定640x360）を
+GStreamer側で落としてからBGRへ変換する。1280x720のまま配信すると、Pythonでの複製・ROS配信・YOLO側の受信で
+2コアのVMではCPUが飽和し、検出が数秒途切れた（2026-12-09実機）。YOLOの入力は640なので精度への影響は小さい。
 """
 
+import math
 import threading
 from time import monotonic
 
@@ -20,13 +25,24 @@ from sensor_msgs.msg import Image
 DEFAULT_PIPELINE = (
     "udpsrc address=230.1.1.1 port=1720 multicast-iface={interface} "
     "! application/x-rtp, media=video, encoding-name=H264 "
-    "! rtph264depay ! h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=BGR "
+    "! rtph264depay ! h264parse ! avdec_h264 ! {reduce}videoconvert ! video/x-raw,format=BGR "
     "! appsink name=sink max-buffers=1 drop=true sync=false"
 )
 
 
-def build_pipeline(template, interface):
-    """{interface}をNIC名で置き換える。NIC未指定ならmulticast-ifaceを省く（経路はOS任せ）。"""
+def reduce_stage(rate, width, height):
+    """デコード後、BGR変換の前にフレーム数と解像度を落とす区間。0や負の値はその間引きをしない。"""
+    stage = ""
+    if rate > 0:
+        stage += f"videorate drop-only=true max-rate={max(1, math.ceil(rate))} ! "
+    if width > 0 and height > 0:
+        stage += f"videoscale ! video/x-raw,width={int(width)},height={int(height)} ! "
+    return stage
+
+
+def build_pipeline(template, interface, reduce=""):
+    """{interface}をNIC名、{reduce}を間引き区間で置き換える。NIC未指定ならmulticast-ifaceを省く（経路はOS任せ）。"""
+    template = template.replace("{reduce}", reduce)
     if interface:
         return template.replace("{interface}", interface)
     return template.replace("multicast-iface={interface} ", "").replace("{interface}", "")
@@ -38,14 +54,17 @@ class GstCamera(Node):
         template = self.declare_parameter("pipeline", "").value or DEFAULT_PIPELINE
         interface = self.declare_parameter("network_interface", "").value
         self._frame = self.declare_parameter("optical_frame", "go2_camera_optical_frame").value
-        self._period = 1.0 / self.declare_parameter("rate", 10.0).value
+        rate = self.declare_parameter("rate", 10.0).value
+        self._period = 1.0 / rate
+        width = self.declare_parameter("output_width", 640).value
+        height = self.declare_parameter("output_height", 360).value
         # aptのPyGObjectは任意依存。シミュレーターや通常のperception起動には不要。
         import gi
         gi.require_version("Gst", "1.0")
         from gi.repository import Gst
         Gst.init(None)
         self._gst = Gst
-        description = build_pipeline(template, interface)
+        description = build_pipeline(template, interface, reduce_stage(rate, width, height))
         self._pipeline = Gst.parse_launch(description)
         self._sink = self._pipeline.get_by_name("sink")
         if self._sink is None:
