@@ -10,6 +10,7 @@ import time
 
 from map_model import DestinationRegistry
 from mat_navigate import CONFIG
+from go2_restamp import RESTAMPED_CLOUD, RESTAMPED_ODOM
 from motion_guard import MAX_LINEAR_MPS
 from navigate import Children
 
@@ -51,7 +52,8 @@ def main(argv=None):
         if args.prepare_go2_inputs:
             import yaml
             profile = yaml.safe_load(FIELD_PROFILE.read_text(encoding='utf-8'))
-        args.odom_topic = args.odom_topic or (profile['odom_topic'] if profile else '/odom')
+        # 実機入力を起動する場合、GO2の時刻をPCの時計へ直した点群・オドメトリ（go2_restamp.py）を使う。
+        args.odom_topic = RESTAMPED_ODOM if profile else (args.odom_topic or '/odom')
         items = commands(args)
         if args.dry_run:
             print(json.dumps(items, ensure_ascii=False, indent=2))
@@ -77,8 +79,9 @@ def main(argv=None):
                        for item in ('--' + option, str(value))]
             children.start_command('lidar_tf', ['ros2', 'run', 'tf2_ros', 'static_transform_publisher',
                                                *tf_args, '--frame-id', 'base_link', '--child-frame-id', frame])
-            children.start('native_odometry_tf.py', ['--odom-topic', args.odom_topic])
-            children.start('start_scan.py', ['--cloud-topic', profile['cloud_topic'], '--scan-topic', args.scan_topic,
+            children.start('go2_restamp.py', ['--cloud-topic', profile['cloud_topic'], '--odom-topic', profile['odom_topic']])
+            children.start('native_odometry_tf.py', ['--odom-topic', RESTAMPED_ODOM])
+            children.start('start_scan.py', ['--cloud-topic', RESTAMPED_CLOUD, '--scan-topic', args.scan_topic,
                                              '--min-height', '-0.26', '--max-height', '0.60'])
         check_navigation_start(args.scan_topic)
         for name, arguments in items:

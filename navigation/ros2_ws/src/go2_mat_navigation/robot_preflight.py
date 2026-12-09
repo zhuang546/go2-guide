@@ -42,7 +42,8 @@ def check_navigation_start(scan_topic='/scan', timeout=8., before_inputs_lidar_f
             age = now - msg.header.stamp.sec - msg.header.stamp.nanosec / 1e9
             if not -.1 <= age <= .5 or not msg.header.frame_id:
                 reason = (f'LaserScanの時刻・座標系が不正です（時刻印の遅れ {age:+.2f}秒、frame "{msg.header.frame_id}"）。'
-                          'PCとGO2の時刻同期を確認してください（bash scripts/sync_clock_to_go2.sh）')
+                          'GO2の時刻はgo2_restamp.pyがPCの時計へ直します。/scanの配信元が/go2_nav/cloud由来か、'
+                          'PCの時計が走行中に変わっていないか確認してください')
                 continue
             if not 0 <= msg.range_min < msg.range_max or not any((math.isfinite(v) and msg.range_min <= v <= msg.range_max) or v == math.inf for v in msg.ranges):
                 reason = 'LaserScanに使用可能な距離データがありません'

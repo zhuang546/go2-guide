@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import tempfile
 
-from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S, checked_speed
+from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S, MIN_TURN_RAD_S, checked_speed
+
+YAW_GOAL_TOLERANCE = 3.14  # 向きは見ない（±πで常に満たす）
 
 
 def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=False,
@@ -25,12 +27,13 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
                       min_x_velocity_threshold=.001, min_y_velocity_threshold=.001)
     controller['progress_checker'].update(required_movement_radius=.1, movement_time_allowance=progress_timeout)
     goal_xy_tolerance = .15
+    # 到着は位置だけで判定する。マットのゴールの向きに合わせる旋回で到着できなかった（2026-12-09実機）。
     for name in controller['goal_checker_plugins']:
-        controller[name].update(xy_goal_tolerance=goal_xy_tolerance, yaw_goal_tolerance=.2)
+        controller[name].update(xy_goal_tolerance=goal_xy_tolerance, yaw_goal_tolerance=YAW_GOAL_TOLERANCE)
     dwb = controller['FollowPath']
     dwb.update(min_vel_x=0.0, max_vel_x=max_linear, max_vel_y=0.0, min_vel_y=0.0, max_speed_xy=max_linear,
                max_vel_theta=MAX_YAW_RAD_S, acc_lim_x=.3, decel_lim_x=-.3, acc_lim_y=0.0, decel_lim_y=0.0,
-               acc_lim_theta=.5, decel_lim_theta=-.5, trans_stopped_velocity=.03, xy_goal_tolerance=goal_xy_tolerance,
+               acc_lim_theta=1.0, decel_lim_theta=-1.0, trans_stopped_velocity=.03, xy_goal_tolerance=goal_xy_tolerance,
                # map→odomはGO2のオドメトリ時刻で出るので、PCとの時計差・遅延（実機で約0.3秒）を許容する。
                transform_tolerance=.5)
     for key in ('local_costmap', 'global_costmap'):
@@ -58,10 +61,10 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
             planner[name]['use_astar'] = True
     smoother = params['velocity_smoother']['ros__parameters']
     smoother.update(max_velocity=[max_linear, 0.0, MAX_YAW_RAD_S], min_velocity=[0.0, 0.0, -MAX_YAW_RAD_S],
-                    max_accel=[.3, 0.0, .5], max_decel=[-.3, 0.0, -.5], velocity_timeout=.3,
+                    max_accel=[.3, 0.0, 1.0], max_decel=[-.3, 0.0, -1.0], velocity_timeout=.3,
                     odom_topic=odom_topic, feedback='OPEN_LOOP')
     behaviors = params['behavior_server']['ros__parameters']
-    behaviors.update(robot_base_frame='base_link', max_rotational_vel=MAX_YAW_RAD_S, min_rotational_vel=.1)
+    behaviors.update(robot_base_frame='base_link', max_rotational_vel=MAX_YAW_RAD_S, min_rotational_vel=MIN_TURN_RAD_S)
     # Disable default backing-up recovery: this configuration has no reverse velocity.
     # The supplied BT uses clear-costmap + wait instead of backup/spin recovery.
     for node in params.values():
