@@ -8,7 +8,9 @@ import signal
 import time
 
 from map_model import DestinationRegistry, parse_request
-from motion_guard import MAX_LINEAR_MPS, route_budget
+from motion_guard import MAX_LINEAR_MPS, final_heading, route_length
+
+PLANNING_TIMEOUT_S = 15.
 
 
 def create_node_class():
@@ -45,7 +47,6 @@ def create_node_class():
             self.bridge_status = None
             self.bridge_status_time = -math.inf
             self.started = self.cancel_started = 0.0
-            self.drive_timeout = 0.
             self.cancel_reason = ''
             self.buffer = tf2_ros.Buffer()
             self.listener = tf2_ros.TransformListener(self.buffer, self)
@@ -216,11 +217,14 @@ def create_node_class():
                     if not path.poses:
                         raise ValueError('計画結果の経路が空です')
                     points = [(p.pose.position.x, p.pose.position.y) for p in path.poses]
-                    length, self.drive_timeout = route_budget(points, float(self.config.get('navigation_timeout', 180)),
-                                                            self.max_linear)
+                    length = route_length(points)
+                    # 到着時の向きは経路の最後の進行方向にする（マットの向きに合わせる旋回をさせない）。
+                    heading = final_heading(points)
+                    if heading is not None:
+                        self.goal = dict(self.goal, yaw=heading)
                     self.path_pub.publish(path)
                     self.publish_status('planned', pose_count=len(path.poses), destination=self.goal,
-                                        path_length_m=length, navigation_timeout_s=self.drive_timeout)
+                                        path_length_m=length)
                     if not self.live:
                         self.finish('plan_complete')
                         return
@@ -231,9 +235,9 @@ def create_node_class():
                     self.navigator.send_goal_async(request, feedback_callback=self.feedback).add_done_callback(lambda f: self.accepted(f, token, 'navigating'))
                 else:
                     tf = self.current_pose()
-                    p, q = tf.transform.translation, tf.transform.rotation
-                    yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-                    if math.hypot(p.x - self.goal['x'], p.y - self.goal['y']) > .3 or abs((yaw - self.goal['yaw'] + math.pi) % (2 * math.pi) - math.pi) > .35:
+                    p = tf.transform.translation
+                    # 到着は位置だけで確かめる（向きはNav2側でも判定しない）。
+                    if math.hypot(p.x - self.goal['x'], p.y - self.goal['y']) > .3:
                         raise ValueError('到着応答と実測位置が一致しません')
                     self.finish('arrived', destination=self.goal)
             except Exception as exc:
@@ -266,11 +270,6 @@ def create_node_class():
                     self.publish_status('cancel_error', reason=str(exc))
 
         def tick(self):
-            now = time.monotonic()
-            if self.phase == 'navigating' and self.hold and now - self.hold_time <= 1.:
-                # 人が通り過ぎるのを待っている時間は走行時間に数えない。
-                self.started += now - self.last_tick
-            self.last_tick = now
             if self.phase in ('planning', 'navigating'):
                 try:
                     self.current_pose()
@@ -278,10 +277,9 @@ def create_node_class():
                         reason = self.ready_reason()
                         if reason:
                             raise ValueError(reason)
-                    limit = 15 if self.phase == 'planning' else self.drive_timeout
-                    if time.monotonic() - self.started > limit:
-                        phase = '経路計画' if self.phase == 'planning' else '走行'
-                        raise ValueError(f'{phase}の制限時間（{limit:.1f}秒）を超えました')
+                    # 走行には制限時間を設けない（進まなければNav2の進捗確認・再試行の後に失敗が返る）。
+                    if self.phase == 'planning' and time.monotonic() - self.started > PLANNING_TIMEOUT_S:
+                        raise ValueError(f'経路計画の制限時間（{PLANNING_TIMEOUT_S:.0f}秒）を超えました')
                 except Exception as exc:
                     self.cancel(str(exc))
             if self.phase == 'canceling' and time.monotonic() - self.cancel_started > 5:

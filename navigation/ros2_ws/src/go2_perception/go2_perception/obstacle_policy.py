@@ -63,25 +63,46 @@ def in_corridor(obj, width, height, center_fraction, min_height_ratio,
             and (y2 - y1) >= min_height_ratio * height)
 
 
-def assess(detections, labels, lidar_front_m, config):
+def person_ahead_distance(detections, labels, config):
+    """LiDAR距離が付いた（カメラと融合できた）人のうち、通路上で最も近い前方距離[m]（base_link基準）。
+
+    通路は左右corridor_half_width以内・前方。該当がなければNone。
+    """
+    best = None
+    for obj in detections.get("objects", []):
+        distance, bearing = obj.get("distance_m"), obj.get("bearing_deg")
+        if obj.get("label") not in labels or distance is None or bearing is None:
+            continue
+        ahead, lateral = distance * cos(radians(bearing)), distance * sin(radians(bearing))
+        if ahead >= 0.0 and abs(lateral) <= config.corridor_half_width:
+            best = ahead if best is None else min(best, ahead)
+    return best
+
+
+def assess(detections, labels, lidar_front_m, config, person_distance=None):
     """検出JSON（detections）から(blocking, nearby)を返す。
 
-    blocking：停止すべき人がいる。画像だけで判定した人（未校正のカメラでは常にこちら）は、
-    LiDARの前方距離から機体前端までの空き（lidar_front_m − front_offset）がstop_distanceより
-    大きい場合は採用しない（遠くの人で止まらないため）。
-    lidar_front_mがNone（観測不足・未受信）なら画像の判定を採用する（止まる側に倒す）。
+    blocking：停止すべき人がいる。
+    - LiDAR距離が付いた人は、その距離（person_distanceがあれば数フレームの中央値で平滑化した値）で判定する。
+    - 画像だけで判定した人（未校正のカメラでは常にこちら）は、LiDARの前方距離から機体前端までの空き
+      （lidar_front_m − front_offset）がstop_distanceより大きい場合は採用しない（遠くの人で止まらないため）。
+      lidar_front_mがNone（観測不足・未受信）なら画像の判定を採用する（止まる側に倒す）。
     nearby：静的障害物の通知を控えるべき人がいる。
     """
     width, height = detections.get("width") or 0, detections.get("height") or 0
     blocking = nearby = False
+    if person_distance is not None and person_distance - config.front_offset <= config.stop_distance:
+        blocking = True
     for obj in detections.get("objects", []):
         if obj.get("label") not in labels:
             continue
         camera_only = obj.get("distance_m") is None
         if camera_only and (width <= 0 or height <= 0 or len(obj.get("bbox") or []) != 4):
             continue
-        if in_corridor(obj, width, height, config.center_fraction, config.min_height_ratio,
-                       config.stop_distance, config.corridor_half_width, config.front_offset):
+        if person_distance is not None and not camera_only:
+            pass  # 距離の付いた人は平滑化した距離で判定済み
+        elif in_corridor(obj, width, height, config.center_fraction, config.min_height_ratio,
+                         config.stop_distance, config.corridor_half_width, config.front_offset):
             if (not camera_only or lidar_front_m is None
                     or lidar_front_m - config.front_offset <= config.stop_distance):
                 blocking = True

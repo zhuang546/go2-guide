@@ -93,5 +93,7 @@ def generate_launch_description():
         Node(package="go2_perception", executable="avoid_switch", namespace="navigation", output="screen",
              condition=IfCondition(arg("disable_builtin_avoid"))),
         Node(package="rviz2", executable="rviz2", output="screen", condition=IfCondition(arg("rviz")),
-             arguments=["-d", str(share / "rviz/go2_demo.rviz")]),
+             arguments=["-d", str(share / "rviz/go2_demo.rviz")],
+             # 表示設定は/utlidar/cloud。マット側が時刻を直した点群（/go2_nav/cloud）を使う場合はそれを表示する。
+             remappings=[("/utlidar/cloud", arg("cloud_topic"))]),
     ])

@@ -1,31 +1,40 @@
 """マットナビの走行上限とCLIの結果通知をROSなしで確認する。"""
 
 import contextlib
+import importlib.util
 import io
 import unittest
 from unittest.mock import patch
 
 import mat_navigate
 import navigate
-from motion_guard import allowed_velocity, checked_speed, route_budget, scaled_velocity
+import math
+
+from motion_guard import allowed_velocity, checked_speed, final_heading, route_length, scaled_velocity
 
 
 class TravelLimitsTest(unittest.TestCase):
     def test_turning_path_uses_distance_along_segments(self):
-        length, seconds = route_budget([(0., 0.), (1., 0.), (1., 1.)], 180.)
-        self.assertEqual(length, 2.)
-        self.assertGreater(seconds, 60.)
-        self.assertLess(seconds, 75.)
-
-    def test_budget_floor_ceiling_and_invalid_path(self):
-        self.assertEqual(route_budget([(0., 0.)], 180.)[1], 45.)
-        self.assertEqual(route_budget([(0., 0.), (100., 0.)], 180.)[1], 180.)
+        self.assertEqual(route_length([(0., 0.), (1., 0.), (1., 1.)]), 2.)
+        self.assertEqual(route_length([(0., 0.)]), 0.)
         with self.assertRaises(ValueError):
-            route_budget([(0., 0.), (float('nan'), 0.)], 180.)
+            route_length([(0., 0.), (float('nan'), 0.)])
+
+    def test_goal_heading_follows_last_path_direction(self):
+        # 右折してから北へ進む経路なら、到着時の向きも北（旋回して向きを合わせない）。
+        self.assertAlmostEqual(final_heading([(0., 0.), (1., 0.), (1., 1.)]), math.pi / 2)
+        # 終点の直前に細かい点があっても、min_segment以上離れた点で向きを決める。
+        self.assertAlmostEqual(final_heading([(0., 0.), (1., 0.), (1.98, 0.01), (2., 0.)]), 0., places=2)
+        self.assertIsNone(final_heading([(0., 0.), (0.01, 0.)]))
+        self.assertIsNone(final_heading([(0., 0.)]))
+
+    def test_nav2_arrival_ignores_heading(self):
+        import start_nav2
+        self.assertGreaterEqual(start_nav2.YAW_GOAL_TOLERANCE, 3.14)
 
     def test_speed_cap_does_not_allow_stale_commands(self):
         command = (1., 0., 0., 0., 0., 1.)
-        self.assertEqual(allowed_velocity(1., command, 1., 1., 1., 1., True), (.23, .4))
+        self.assertEqual(allowed_velocity(1., command, 1., 1., 1., 1., True), (.3, .8))
         self.assertIsNone(allowed_velocity(1., command, 0., 1., 1., 1., True))
 
 
@@ -56,14 +65,10 @@ class CommandTest(unittest.TestCase):
 
 class SpeedAndObstacleTest(unittest.TestCase):
     def test_speed_parameter_range(self):
-        self.assertEqual(checked_speed(.15), .15)
-        for bad in (0., .01, 1.3, float('nan'), float('inf')):
+        self.assertEqual(checked_speed(.2), .2)
+        for bad in (0., .01, .15, 1.3, float('nan'), float('inf')):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 checked_speed(bad)
-
-    def test_slower_speed_extends_travel_limit(self):
-        points = [(0., 0.), (3., 0.)]
-        self.assertGreater(route_budget(points, 180., .1)[1], route_budget(points, 180.)[1])
 
     def test_custom_speed_cap(self):
         command = (1., 0., 0., 0., 0., 0.)
@@ -104,15 +109,15 @@ class IntegratedCommandTest(unittest.TestCase):
 
     def test_integrated_arguments_reach_ros(self):
         code, args = self.run_main(['--live', '--map-verified', '--with-perception', '--network-interface', 'eth0',
-                                    '--rviz', '--voice', 'go2', '--max-speed', '0.18'])
+                                    '--rviz', '--voice', 'go2', '--max-speed', '0.25'])
         self.assertEqual(code, 0)
-        self.assertEqual((args.max_speed, args.voice, args.rviz, args.sport_lease), (.18, 'go2', True, True))
+        self.assertEqual((args.max_speed, args.voice, args.rviz, args.sport_lease), (.25, 'go2', True, True))
 
     def test_perception_launch_uses_mat_inputs(self):
         args = navigate.parser().parse_args(['--live', '--with-perception', '--network-interface', 'eth0', '--rviz'])
         command = navigate.perception_command(args, setup_mat=True)
         self.assertEqual(command[:4], ['ros2', 'launch', 'go2_perception', 'go2_field.launch.py'])
-        for item in ('publish_lidar_tf:=false', 'enable_detector:=true', 'odom_topic:=/utlidar/robot_odom',
+        for item in ('publish_lidar_tf:=false', 'enable_detector:=true', 'odom_topic:=/go2_nav/odom', 'cloud_topic:=/go2_nav/cloud',
                      'rviz:=true', 'disable_builtin_avoid:=true', 'network_interface:=eth0', 'camera:=gst'):
             self.assertIn(item, command)
         args.keep_builtin_avoid, args.use_existing_inputs = True, True
@@ -176,11 +181,117 @@ class WalkFloorTest(unittest.TestCase):
         self.assertEqual(walk_floor((0.0, 0.4), 1.2), (0.0, 0.4))
         self.assertIsNone(walk_floor(None, 1.2))                               # 停止（hold等）はそのまま
 
+    def test_slow_turn_in_place_is_raised(self):
+        from motion_guard import MIN_TURN_RAD_S, walk_floor
+        self.assertEqual(walk_floor((0.0, 0.147), 1.2), (0.0, MIN_TURN_RAD_S))   # 実機で回らなかった指令
+        self.assertEqual(walk_floor((0.0, -0.1), 1.2), (0.0, -MIN_TURN_RAD_S))   # 向きは保つ
+        self.assertEqual(walk_floor((0.0, 0.147), 1.2, max_yaw=0.2), (0.0, 0.2))  # 旋回上限は超えない
+        self.assertEqual(walk_floor((0.0, 0.02), 1.2), (0.0, 0.02))              # ごく小さい値は止める扱い
+        self.assertEqual(walk_floor((0.3, 0.1), 1.2), (0.3, 0.1))                # 前進中の修正は変えない
+
     def test_speed_ceiling_allows_fast_runs(self):
         self.assertEqual(checked_speed(1.2), 1.2)
         with self.assertRaises(ValueError):
             checked_speed(1.3)
 
+
+
+class MeasuredMotionTest(unittest.TestCase):
+    """診断ログの実測値は位置・向きの変化から求める（速度欄の座標系に依存しない）。"""
+
+    def test_speed_and_turn_rate_from_pose_change(self):
+        from motion_guard import measured_motion
+        speed, turn = measured_motion((10., 0., 0., 0.), (11., 0., -0.3, -0.5))   # 右を向いて南へ0.3 m
+        self.assertAlmostEqual(speed, 0.3)
+        self.assertAlmostEqual(turn, -0.5)
+        _, turn = measured_motion((0., 0., 0., 3.1), (1., 0., 0., -3.1))           # ±πをまたぐ旋回
+        self.assertAlmostEqual(turn, 2 * math.pi - 6.2)
+        self.assertIsNone(measured_motion((1., 0., 0., 0.), (1., 1., 0., 0.)))
+
+
+class ClockOffsetTest(unittest.TestCase):
+    """GO2の時刻をPCの時計へ直す（sudo dateで時計を合わせなくても走れるように）。"""
+
+    def test_offset_is_clock_difference_plus_minimum_delay(self):
+        from go2_restamp import ClockOffset
+        clock = ClockOffset()
+        # GO2の時計がPCより12.9秒進み、伝送遅延は20〜200 msで揺れる。
+        for i, delay in enumerate((.2, .05, .02, .15, .08)):
+            go2 = 1000. + i * .1
+            offset = clock.update(go2, go2 - 12.9 + delay)
+        self.assertAlmostEqual(offset, -12.9 + .02)
+        # 直した時刻は受信時刻より未来にならない。
+        self.assertLessEqual(1000.4 + offset, 1000.4 - 12.9 + .08)
+
+    def test_clock_jump_is_measured_again(self):
+        from go2_restamp import ClockOffset
+        clock = ClockOffset()
+        clock.update(100., 100.05)
+        self.assertAlmostEqual(clock.update(100.1, 103.15), 3.05)   # PCの時計が3秒進んだ
+        self.assertAlmostEqual(clock.update(100.2, 97.25), -2.95)   # 戻った場合は最小値ですぐ反映
+        self.assertIsNone(ClockOffset().update(float('nan'), 1.))
+
+    def test_old_samples_leave_the_window(self):
+        from go2_restamp import ClockOffset
+        clock = ClockOffset(window_s=5.)
+        clock.update(0., .01)
+        clock.update(10., 10.3)                                     # 5秒より前の小さい値は捨てる
+        self.assertAlmostEqual(clock.offset(), .3)
+
+
+@unittest.skipUnless(importlib.util.find_spec('rclpy'), 'ROS 2が必要')
+class RestampNodeTest(unittest.TestCase):
+    def test_go2_clock_ahead_is_restamped_to_pc_clock(self):
+        import rclpy
+        from rclpy.qos import qos_profile_sensor_data
+        from rclpy.time import Time
+        from nav_msgs.msg import Odometry
+        from sensor_msgs.msg import PointCloud2
+        import go2_restamp
+
+        rclpy.init()
+        try:
+            node = go2_restamp.make_node('/test_go2/cloud', '/test_go2/odom', '/test_go2/cloud_pc', '/test_go2/odom_pc')
+            peer = rclpy.create_node('restamp_test_peer')
+            received = {}
+            for kind, topic in ((PointCloud2, '/test_go2/cloud_pc'), (Odometry, '/test_go2/odom_pc')):
+                peer.create_subscription(kind, topic, lambda m, t=topic: received.setdefault(t, m), qos_profile_sensor_data)
+            publishers = [(peer.create_publisher(kind, topic, qos_profile_sensor_data), kind)
+                          for kind, topic in ((PointCloud2, '/test_go2/cloud'), (Odometry, '/test_go2/odom'))]
+            executor = rclpy.executors.SingleThreadedExecutor()
+            executor.add_node(node)
+            executor.add_node(peer)
+            for _ in range(200):
+                if len(received) == 2:
+                    break
+                for publisher, kind in publishers:
+                    msg = kind()
+                    msg.header.stamp = Time(nanoseconds=peer.get_clock().now().nanoseconds + 12_000_000_000).to_msg()
+                    publisher.publish(msg)
+                executor.spin_once(timeout_sec=.02)
+            self.assertEqual(len(received), 2)
+            # Nav2のcontroller_server（reliableで購読）にもodomが届くこと。
+            from rclpy.qos import QoSProfile
+            reliable = []
+            peer.create_subscription(Odometry, '/test_go2/odom_pc', reliable.append, QoSProfile(depth=10))
+            for _ in range(200):
+                if reliable:
+                    break
+                msg = Odometry()
+                msg.header.stamp = peer.get_clock().now().to_msg()
+                publishers[1][0].publish(msg)
+                executor.spin_once(timeout_sec=.02)
+            self.assertTrue(reliable)
+            now = peer.get_clock().now().nanoseconds / 1e9
+            for msg in received.values():
+                age = now - Time.from_msg(msg.header.stamp).nanoseconds / 1e9
+                self.assertGreaterEqual(age, 0.)
+                self.assertLess(age, 1.)        # 12秒のずれが消えている
+            executor.shutdown()
+            node.destroy_node()
+            peer.destroy_node()
+        finally:
+            rclpy.try_shutdown()
 
 if __name__ == '__main__':
     unittest.main()

@@ -388,15 +388,25 @@ def test_yolo_runs_without_lidar_and_adds_distance_when_inputs_are_ready():
         info.width, info.height, info.header.frame_id = 640, 480, "camera_optical"
         info.k = [500., 0., 320., 0., 500., 240., 0., 0., 1.]
         node._on_info(info)
-        # Go2の点群headerはPCより先でも、受信時刻が新しければ使う。
+        # Go2の時計のままの点群（PCより2秒先）は画像と時刻が合わないので距離を付けない（go2_restampが必要）。
         future = node.get_clock().now().to_msg()
         future.sec += 2
-        cloud = point_cloud2.create_cloud_xyz32(Header(stamp=future, frame_id="base_link"), [[1.5, 0., 0.]])
+        node._on_cloud(point_cloud2.create_cloud_xyz32(Header(stamp=future, frame_id="base_link"), [[1.5, 0., 0.]]))
+        node._last_run = float("-inf")
+        node._on_image(image)
+        assert "distance_m" not in json.loads(node._detections_pub.messages[-1].data)["objects"][0]
+        # PCの時計に直した点群は画像の時刻と対応付けて使う。人の手前の群（1.5 m付近）の中央値を距離にし、
+        # 後ろの壁（4 m）や1点だけの雑音（0.6 m）には引っ張られない。
+        node._clouds.items.clear()
+        points = [[1.48, 0., 0.], [1.5, 0., 0.], [1.52, 0., 0.], [4., 0., 0.], [4.02, 0., 0.], [4.04, 0., 0.]]
+        cloud = point_cloud2.create_cloud_xyz32(Header(stamp=image.header.stamp, frame_id="base_link"),
+                                                [[0.6, 0., 0.], *points])
         node._on_cloud(cloud)
         node._last_run = float("-inf")
         node._on_image(image)
         assert json.loads(node._event_pub.messages[-1].data)["distance_m"] == 1.5
-        assert json.loads(node._detections_pub.messages[-1].data)["objects"][0]["distance_m"] == 1.5
+        found = json.loads(node._detections_pub.messages[-1].data)["objects"][0]
+        assert (found["distance_m"], found["distance_valid"], found["lidar_points"]) == (1.5, True, 3)
         node._last_run = float("-inf")
         node._on_image(image)
         assert len(node._event_pub.messages) == 1
@@ -429,7 +439,8 @@ def test_yolo_runs_without_lidar_and_adds_distance_when_inputs_are_ready():
         fields = [PointField(name=n, offset=o, datatype=d, count=1)
                   for n, o, d in [("x", 0, 7), ("y", 4, 7), ("z", 8, 7), ("ring", 12, 4)]]
         go2_cloud = point_cloud2.create_cloud(
-            Header(stamp=image.header.stamp, frame_id="base_link"), fields, [(1.5, 0., 0., 3)])
+            Header(stamp=image.header.stamp, frame_id="base_link"), fields,
+            [(1.49, 0., 0., 3), (1.5, 0., 0., 3), (1.51, 0., 0., 3)])
         node._on_cloud(go2_cloud)
         node._last_run = float("-inf")
         node._on_image(image)

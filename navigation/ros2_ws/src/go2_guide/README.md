@@ -13,7 +13,7 @@
 
 ```bash
 bash scripts/setup_once.sh                         # clone後に一度だけ（下の「初回だけの準備」をまとめて行う）
-bash scripts/run_guide.sh D10 F03 --speed 0.15     # 環境の読み込み・必要ならビルド・起動を1コマンドで
+bash scripts/run_guide.sh D10 F03 --speed 0.3     # 環境の読み込み・必要ならビルド・起動を1コマンドで
 ```
 
 `run_guide.sh`の引数はそのまま`ros2 run go2_guide guide`に渡ります。同じ端末で続けて使う場合：
@@ -23,7 +23,7 @@ source scripts/env_go2.sh                          # venv・ROS・unitree_ros2�
 go2_build_if_needed                                # ソースを変えたとき（未ビルド・古い場合だけビルド）
 
 ros2 run go2_guide guide D10 F03                  # D10の中心・図の右向き(0度)から出発しF03へ
-ros2 run go2_guide guide D10 F03 --speed 0.15     # 前進速度の上限[m/s]（省略時0.23、0.05〜0.5）
+ros2 run go2_guide guide D10 F03 --speed 0.3     # 前進速度の上限[m/s]（省略時0.3、0.2〜1.2）
 ros2 run go2_guide guide D10 F03 --start-yaw 90   # 出発時の向き（0=図の右、90=図の上、180=図の左）
 ros2 run go2_guide guide D10 F03 --plan-only      # 経路計算・表示だけ（機体は動かない）
 ```
@@ -53,12 +53,10 @@ ros2 run go2_guide guide_voice check
 画面の日本語にはNoto CJKフォントを使います（ない場合は英語で表示：`sudo apt install fonts-noto-cjk`）。
 音声の文言は`go2_perception/announcer.py`の`PHRASES`です。変更したら`prepare`をやり直します（`run_guide.sh`はWAVの不足・文言の変更を見つけると、キーとffmpegがあれば自動で`prepare`します）。
 
-PCとGo2の時計がずれていると、走行前の確認で「LaserScanの時刻・座標系が不正です」と出て止まります（許容は-0.1〜+0.5秒）。Go2を接続した状態で合わせます：
-
-```bash
-bash scripts/sync_clock_to_go2.sh --check   # ずれを測るだけ
-bash scripts/sync_clock_to_go2.sh           # PCの時計をGo2に合わせる（sudo）
-```
+PCとGo2の時計は合わせなくて構いません。Go2の点群（`/utlidar/cloud`）とオドメトリ（`/utlidar/robot_odom`）は
+`go2_mat_navigation/go2_restamp.py`が、直近5秒の「PCの受信時刻 − Go2の時刻」の最小値（時計の差＋最小の伝送遅延）で
+PCの時計へ直し、`/go2_nav/cloud`・`/go2_nav/odom`として配信します。Nav2・Scan・TF・カメラとの対応付けはこちらを使います
+（以前のように`sudo date`で時計を合わせる必要はありません）。ずれを測るだけなら`bash scripts/sync_clock_to_go2.sh --check`。
 
 `run_guide.sh`は起動前にGo2（`GO2_ROBOT_IP`→`.env`の`UNITREE_ROBOT_IP`→`192.168.123.161`）へのpingと、音声を使う場合はWebRTC接続口（9991/8081）を確かめ、届かなければ対処法を表示して止まります。
 Parallels上ではUSB-LAN（r8152）が送信タイムアウト・USBリセットで固まることがあり、そのまま走らせると「障害物監視の入力・TFを確認してください: NO_DATA」や音声の`LocalSignalingPortError`で途中中止になります。
@@ -79,15 +77,18 @@ Parallelsの「デバイス → USB と Bluetooth」でUSB-LANを接続し直し
 | 到着できない・中止 | 停止 | 目的地に到着できなかったため、案内を中止します。 |
 
 - 現在は実機テストのため`perception.yaml`の`obstacle_arbiter`で`person_stop: false`です。人でも停止せず、カメラ（YOLO）は動きに使いません（RVizの表示のみ。映像が途切れても止まりません）。減速はLiDARの前方距離、回避はNav2（`/scan`）だけで行います。`true`で人の前での停止に戻ります。
-- `--speed`は0.05〜1.2 m/s（既定0.23）。GO2は約0.2 m/s未満の前進指令では歩き出さない（実機で0.12〜0.14 m/sが30秒間ほぼ前進せず）ため、GO2移動変換は0.05〜0.2 m/sの前進指令を0.2 m/s（上限が0.2未満なら上限）に持ち上げます。0.5 m/sを超えると障害物の手前の減速・停止が間に合わない場合があります。
-- GO2移動変換は走行中、1秒ごとにNav2の指令・GO2へ送った速度・止めた理由をログ（`logs/go2_velocity_bridge.py_*.log`）に残します。
+- `--speed`は0.2〜1.2 m/s（既定0.3）。GO2は約0.2 m/s未満の前進指令では歩き出さない（実機で0.12〜0.14 m/sが30秒間ほぼ前進せず）ため、GO2移動変換は0.05〜0.2 m/sの前進指令を0.2 m/sに持ち上げます。0.5 m/sを超えると障害物の手前の減速・停止が間に合わない場合があります。
+- 旋回の上限は0.8 rad/sです。遅いその場旋回（実機で0.147 rad/sが14秒間回らず）はGO2移動変換が0.3 rad/sに持ち上げます（推定値。ログの「実測 旋回」で確認して`motion_guard.py`の`MIN_TURN_RAD_S`を調整）。
+- 到着は位置（0.15 m以内）だけで判定し、向きは見ません。ゴールの向きは経路の最後の進行方向にするので、到着後に向きを合わせる旋回をしません。
+- 走行には制限時間がありません。進まない場合はNav2の進捗判定（30秒）と再試行の後に「到着できなかった」で終わります。
+- GO2移動変換は走行中、1秒ごとにNav2の指令・GO2へ送った速度・実測の移動/旋回の速さ（位置・向きの変化から計算）・止めた理由をログ（`logs/go2_velocity_bridge.py_*.log`）に残します。
 - 人の判定はYOLO（person）、減速の判定はLiDARの前方距離と迂回地点です（`go2_perception/config/perception.yaml`の
   `obstacle_arbiter`：`slow_distance`、`slow_scale`など）。
 - カメラ・YOLOの検出が途切れたら、その場で停止して再開を待ちます（画面は「カメラの映像を確認しています」）。
   5秒を超えて途切れた場合、または人の停止判定・音声プログラム自体が止まった場合は、安全のため走行を中止します。
 - カメラ映像はGStreamer側で640x360・10fpsに落としてから配信します（2コアのVMで検出が途切れないように。
   `perception.yaml`の`gst_camera`：`output_width`・`output_height`、0で元の1280x720）。
-- 人の通過待ちの間は走行の制限時間を進めず、Nav2の進捗判定も30秒まで待ちます。
+- 人の通過待ちの間も、Nav2の進捗判定は30秒まで待ちます。
 
 ## 仕組み
 

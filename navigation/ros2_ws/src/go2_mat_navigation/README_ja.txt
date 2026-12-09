@@ -43,12 +43,13 @@ Cyclone DDSを有線NICに設定します。Go2と同じROS_DOMAIN_ID（通常0�
 上のコマンドは経路計算までです。地図・実機の位置・向き・通路と停止手段を現場で確認した後の実機移動：
   python3 mat_navigate.py --initial-mat D10 --initial-yaw-deg 0 --initial-position-verified --goal F10 --live --map-verified
 同じコマンドがLiDAR TF、/scan、/utlidar/robot_odomからのodom TF、初期位置、Nav2を起動・終了します。
+Go2の点群・オドメトリはgo2_restamp.pyがPCの時計の時刻へ直し、/go2_nav/cloud・/go2_nav/odomとして使います。
 実機モードではSportリースを自動で使い、リースが有効な間だけ移動指令を送ります。
 この自動準備は同じGo2の実機設定（go2_perception/config/go2_field.yaml）と点群の高さ範囲を使います。
 必要な変換パッケージが未導入ならUbuntuで ros-humble-pointcloud-to-laserscan を導入してください。
 別機体や既存のScan/TFを使う場合は --use-existing-inputs を追加し、必要なら --odom-topic を指定します。
 中心以外は --initial-xy X Y を使います。移動後の再実行時は、その時点の位置と向きで指定してください。
-センサー・TFの時刻は変更しません。PCとGo2の時計を合わせ、準備検査の理由とlogs/を確認してください。
+PCとGo2の時計は合わせなくて構いません（go2_restamp.pyが時刻を直します）。止まる場合は準備検査の理由とlogs/を確認してください。
 
 2b. 到着・中止をGo2のスピーカーから日本語で案内する（任意）
 端末と/go2_nav/statusには実行結果を常に出します。音声を使う場合はinteraction/go2_voice/README.mdの
@@ -64,13 +65,13 @@ WAV作成にはOpenRouter設定とffmpegが必要です。走行時はWAVを再�
 2c. 障害物・RViz・音声案内と一括で起動する（統合起動）
 障害物担当のgo2_perception（カメラ・YOLO、人の前での一時停止、人以外の障害物の手前での減速、
 進行方向の判定）、RVizの案内表示、日本語の音声案内を同時に起動する入口がgo2_guideパッケージです。
-  ros2 run go2_guide guide D10 F03 --speed 0.15
+  ros2 run go2_guide guide D10 F03 --speed 0.3
 詳細はnavigation/ros2_ws/src/go2_guide/README.mdを参照してください。内部では次と同じです。
   python3 mat_navigate.py --initial-mat D10 --initial-yaw-deg 0 --initial-position-verified --goal F03 \
-    --live --map-verified --max-speed 0.15 --with-perception --rviz --voice go2
---max-speedは前進速度の上限[m/s]（既定0.23、0.05〜0.5）で、Nav2・GO2移動変換・走行制限時間に反映します。
+    --live --map-verified --max-speed 0.3 --with-perception --rviz --voice go2
+--max-speedは前進速度の上限[m/s]（既定0.3、0.2〜1.2）で、Nav2・GO2移動変換に反映します。
 --with-perceptionでは、GO2移動変換が/navigation/hold（人の通過待ち）で停止し、/navigation/speed_scaleで減速します。
-人の通過待ちの間は走行制限時間を進めず、Nav2の進捗判定も30秒まで待ちます。
+人の通過待ちの間も、Nav2の進捗判定は30秒まで待ちます。
 カメラ・YOLOの検出が途切れた間は/navigation/holdで停止して待ち、5秒を超えて途切れた場合や、
 人の停止判定・音声プログラム自体が止まった場合は、安全のため走行を中止します。
 --voiceは到着・中止も読み上げるため、--speak-resultとは同時に使えません（Go2のWebRTCは1接続）。
@@ -89,7 +90,7 @@ WAV作成にはOpenRouter設定とffmpegが必要です。走行時はWAVを再�
 点群しかない場合はstart_scan.pyで変換できますが、トピック・高さ範囲・センサーのTFは実機に合わせてください。
 /odomがない場合はsport_odometry.pyが補助になります。ただしvelocityの座標系world/bodyを確認して指定します。
 既存のodom→base_linkがある場合に重複起動しないでください。
-時計はGO2・PC・センサー間で合わせてください。
+--use-existing-inputsで既存の入力を使う場合は、時計をGO2・PC・センサー間で合わせてください。
 
 5. 初期位置を実機に合わせて地図・Nav2を起動する（端末A）
 例：GO2のbase_linkの基準点をB02の中心に置き、図の右向きにして停止させる。
@@ -140,10 +141,11 @@ Ctrl+Cや対話モードの「停止」で取消・停止を試みます。リ�
 
 9. 制約
 オドメトリ方式では歩行の滑りなどで位置誤差が蓄積します。短距離で精度を確認してください。
-前進上限は0.23m/s、旋回上限は0.4rad/sです。到着はNav2の成功と地図上の実測姿勢で確認します。
-走行制限は最初の経路から「40秒 + 経路長[m] / (0.23/3)[m/s]」を計算し、45〜180秒に収めます。
-上限はマット設定のnavigation_timeoutです。計画後に走行の計時を始め、再計画で延長しません。
-経路計画は別に15秒を上限とし、データ途絶・進捗不足などにより走行制限より先に終了する場合があります。
+前進上限は既定0.3m/s、旋回上限は0.8rad/sです。GO2が反応しない遅い指令は、前進0.2m/s・その場旋回0.3rad/sへ持ち上げます。
+到着はNav2の成功と地図上の実測位置（0.3m以内）で確認します。向きは判定せず、ゴールの向きは経路の最後の進行方向にします
+（マットの向きに合わせる旋回で到着できなかったため。2026-12-09実機）。
+走行には制限時間を設けません。進まない場合はNav2の進捗判定（統合起動では30秒）と再試行の後に失敗で終わります。
+経路計画は15秒を上限とします。
 機体を持ち上げる・位置情報をリセットする・通信が途切れるなどした場合は、停止して初期位置を設定し直します。
 小さい誤差の蓄積は自動検出できません。絶対位置の精度が必要な場合は別の位置補正が必要です。
 障害物をLiDARで検出できること、センサーの視野・高さ・座標変換が実際の環境に合うことが前提です。

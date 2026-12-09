@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 
+from go2_restamp import RESTAMPED_CLOUD, RESTAMPED_ODOM
 from map_model import DestinationRegistry, parse_request
 from motion_guard import MAX_LINEAR_MPS, checked_speed
 from navigation_config import import_editor_config
@@ -371,7 +372,7 @@ def run_ros(args, ros_args, registry, one_request):
             if signature != previous_status:
                 label = STATUS_NAMES.get(status['state'], status['state'])
                 if status['state'] == 'planned' and args.live:
-                    label += f"（経路 {status['path_length_m']:.2f} m、走行制限 {status['navigation_timeout_s']:.1f} 秒）"
+                    label += f"（経路 {status['path_length_m']:.2f} m）"
                 print(label + (': ' + str(status['reason']) if status.get('reason') else ''), flush=True)
                 previous_status = signature
             if one_request is not None and submitted and status['state'] in TERMINAL:
@@ -404,10 +405,13 @@ def perception_command(args, setup_mat):
     """障害物担当のgo2_field.launch.pyの起動コマンド。LiDAR TFとScanはマット側が配信する。"""
     import yaml
     profile = yaml.safe_load(FIELD_PROFILE.read_text(encoding='utf-8'))
-    odom = profile['odom_topic'] if setup_mat and not args.use_existing_inputs else args.odom_topic
+    # マット側がGO2入力を起動する場合は、PCの時計へ直した点群・オドメトリ（go2_restamp.py）を使う。
+    restamped = setup_mat and not args.use_existing_inputs
+    odom = RESTAMPED_ODOM if restamped else args.odom_topic
+    cloud = RESTAMPED_CLOUD if restamped else profile['cloud_topic']
     model = args.yolo_model or (str(REPO_ROOT / 'yolo11n.pt') if (REPO_ROOT / 'yolo11n.pt').is_file() else '')
     command = ['ros2', 'launch', 'go2_perception', 'go2_field.launch.py',
-               'cloud_topic:=' + profile['cloud_topic'], 'odom_topic:=' + odom,
+               'cloud_topic:=' + cloud, 'odom_topic:=' + odom,
                'cmd_vel_topic:=' + args.cmd_topic, 'state_topic:=' + args.state_topic,
                'publish_lidar_tf:=false', 'enable_detector:=true', 'enable_hud:=true',
                'camera:=' + args.camera, 'rviz:=' + str(args.rviz).lower(),

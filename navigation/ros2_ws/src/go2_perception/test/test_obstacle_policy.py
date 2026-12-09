@@ -161,3 +161,28 @@ def test_person_stop_on_still_holds():
     policy = ObstaclePolicy(GuardConfig(person_stop=True))
     assert policy.update(0.0, True, True, True, None, 0.5) == [MOVING_OBSTACLE]
     assert policy.blocked is True
+
+
+# カメラとLiDARで求めた人の距離（平滑化済み）で停止を判定する。
+def test_person_ahead_distance_uses_corridor():
+    from go2_perception.obstacle_policy import GuardConfig, person_ahead_distance
+    detections = {"objects": [
+        {"label": "person", "distance_m": 2.0, "bearing_deg": 0.0},
+        {"label": "person", "distance_m": 1.0, "bearing_deg": 80.0},   # 横にいる人
+        {"label": "chair", "distance_m": 0.5, "bearing_deg": 0.0},
+        {"label": "person", "bbox": [0, 0, 10, 10]},                     # 距離なし
+    ]}
+    assert abs(person_ahead_distance(detections, {"person"}, GuardConfig()) - 2.0) < 1e-9
+    assert person_ahead_distance({"objects": []}, {"person"}, GuardConfig()) is None
+
+
+def test_smoothed_distance_decides_blocking():
+    from go2_perception.obstacle_policy import GuardConfig, assess
+    config = GuardConfig()
+    # このフレームの値は0.5 m（近い外れ値）でも、平滑化した距離が2.0 mなら止まらない。
+    detections = {"width": 640, "height": 480, "objects": [
+        {"label": "person", "distance_m": 0.5, "bearing_deg": 0.0, "bbox": [200, 0, 440, 480]}]}
+    assert not assess(detections, {"person"}, 2.0, config, person_distance=2.0)[0]
+    assert assess(detections, {"person"}, 2.0, config, person_distance=0.6)[0]
+    # 平滑化した距離がなければ、従来どおりそのフレームの距離で判定する。
+    assert assess(detections, {"person"}, 2.0, config)[0]

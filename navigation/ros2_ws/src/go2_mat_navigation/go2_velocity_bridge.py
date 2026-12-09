@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Nav2 Twist -> Go2 Sport Request, bounded and gated by fresh data/goal heartbeat."""
 import argparse
+import collections
 import json
 import math
 import signal
 import time
 
-from motion_guard import MAX_LINEAR_MPS, allowed_velocity, checked_speed, scaled_velocity, walk_floor
+from motion_guard import (MAX_LINEAR_MPS, allowed_velocity, checked_speed, measured_motion, scaled_velocity,
+                          walk_floor)
 from sport_lease import SportLease
 
 
@@ -44,6 +46,7 @@ def main():
             self.command = (0.,) * 6
             self.last_trace = -math.inf
             self.robot_state = None
+            self.poses = collections.deque(maxlen=40)   # 診断用：直近約2秒の(時刻, x, y, yaw)
             self.cmd_time = self.state_time = self.scan_time = self.active_time = -math.inf
             self.active = self.moving = False
             self.pub = self.create_publisher(Request, '/api/sport/request', 10) if args.live else None
@@ -71,11 +74,12 @@ def main():
         def on_state(self, msg):
             values = list(msg.position) + list(msg.imu_state.rpy)
             self.state_time = time.monotonic() if all(math.isfinite(v) for v in values) else -math.inf
-            # 診断用：GO2自身が報告する速度・モード（指令どおり動いているかをログで確かめる）。
-            # velocityは世界（odom）座標なので、機体の向き（yaw）で前進方向の速度に直す。
-            yaw = msg.imu_state.rpy[2]
-            forward = msg.velocity[0] * math.cos(yaw) + msg.velocity[1] * math.sin(yaw)
-            self.robot_state = (forward, msg.mode, msg.gait_type)
+            # 診断用：GO2の位置・向きの変化から実際の移動・旋回の速さを求める（指令どおり動いたかの確認）。
+            # velocity欄は座標系の解釈を誤りやすい（2026-12-09の前進=-0.22は誤り）ので使わない。
+            # 状態は高頻度で届くので、0.05秒ごとに間引いて直近約2秒分を保つ。
+            if self.state_time > -math.inf and (not self.poses or self.state_time - self.poses[-1][0] >= .05):
+                self.poses.append((self.state_time, msg.position[0], msg.position[1], msg.imu_state.rpy[2]))
+            self.robot_state = (msg.mode, msg.gait_type)
 
         def on_scan(self, msg):
             stamp = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
@@ -177,8 +181,12 @@ def main():
                 why = ''
             sent = f'x={cmd[0]:.3f} z={cmd[1]:.3f}' if cmd is not None else '停止'
             if self.robot_state is not None:
-                vx, mode, gait = self.robot_state
-                actual = f' | GO2報告 前進={vx:.3f} mode={mode} gait={gait} 状態の経過={now - self.state_time:.2f}s'
+                mode, gait = self.robot_state
+                older = next((pose for pose in self.poses if self.poses[-1][0] - pose[0] <= 1.), None)
+                motion = measured_motion(older, self.poses[-1]) if older is not None else None
+                moved = (f'実測 移動={motion[0]:.3f}m/s 旋回={motion[1]:+.3f}rad/s' if motion is not None
+                         else '実測 なし')
+                actual = f' | {moved} mode(生値)={mode} gait(生値)={gait} 状態の経過={now - self.state_time:.2f}s'
             else:
                 actual = ' | GO2報告なし'
             self.get_logger().info(f'nav2 x={self.command[0]:.3f} z={self.command[5]:.3f} → GO2 {sent}'

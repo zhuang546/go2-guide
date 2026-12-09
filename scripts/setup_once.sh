@@ -5,7 +5,7 @@
 #   bash scripts/setup_once.sh --no-apt   # aptは確認だけ（sudoを使わない）
 # 行うこと：aptパッケージ → unitree_ros2 → navigation/.venv と依存 → 各自の設定（NIC）
 #           → interaction/go2_voice/.env の確認 → YOLOの重み → ビルド → 日本語の案内音声
-# 終わったら：bash scripts/run_guide.sh D10 F03 --speed 0.15
+# 終わったら：bash scripts/run_guide.sh D10 F03 --speed 0.3
 set -eo pipefail
 
 assume_yes=0
@@ -203,6 +203,6 @@ cat <<'EOF'
 次の手順:
   1. Go2と有線で接続する（Parallels: bash scripts/go2_connect_parallels.sh <NIC名>）
   2. Go2の基準点を出発マットの中心に置き、向きを合わせて止める（既定は図の右向き=0度）
-  3. bash scripts/run_guide.sh D10 F03 --speed 0.15
+  3. bash scripts/run_guide.sh D10 F03 --speed 0.3
      まず --plan-only で経路計算だけ試すと安全です。同じ端末で続けて使う場合は source scripts/env_go2.sh
 EOF

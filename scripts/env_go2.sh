@@ -1,7 +1,7 @@
 # Go2案内ロボットの実行環境を今の端末に読み込む（sourceで使う。bashで実行しない）。
 #
 #   source scripts/env_go2.sh
-#   ros2 run go2_guide guide D10 F03 --speed 0.15      # 以後この端末で続けて使える
+#   ros2 run go2_guide guide D10 F03 --speed 0.3      # 以後この端末で続けて使える
 #   go2_build_if_needed                                  # ソースを変えたら（未ビルド・古い場合だけビルド）
 #
 # 読み込む順：ローカル設定（scripts/go2_local.env）→ ROS 2 Humble → unitree_ros2 → navigation/.venv
