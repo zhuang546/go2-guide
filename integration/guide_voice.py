@@ -7,6 +7,7 @@
 使い方（リポジトリのルートで。ROS 2とgo2_perceptionのワークスペースを読み込んだ端末）:
   python3 -m integration.guide_voice prepare           # 一度だけ。OpenRouter TTSで日本語のWAVを作る
   python3 -m integration.guide_voice run --sink go2    # Go2のスピーカー（通常はmat_navigate.pyが起動する）
+                                                       # PCのWAVをWebRTC音声トラックで流す（integration/go2_stream.py）
   python3 -m integration.guide_voice run --sink local  # PCのスピーカー（実機なしの確認用）
   python3 -m integration.guide_voice run --sink none   # 再生せず表示だけ
 ros2 run go2_guide guide_voice prepare でも同じ。
@@ -19,9 +20,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 import shutil
+import signal
 import sys
 import threading
 import time
@@ -101,10 +104,19 @@ class NullSink:
         await asyncio.sleep(0.1)
 
 
+SINKS = ("go2", "go2-upload", "local", "none")
+
+
 def make_sink(name: str):
     from integration.obstacle_voice import Go2Sink, LocalSink
+    files = [cache_path(key) for key in PHRASES]
     if name == "go2":
-        return Go2Sink([cache_path(key) for key in PHRASES])
+        # PCのWAVをWebRTCの音声トラックで流す。アップロード不要で、接続後すぐに使える。
+        from integration.go2_stream import Go2StreamSink
+        return Go2StreamSink(files)
+    if name == "go2-upload":
+        # 予備: AudioHubへ全WAVをアップロードしてから再生する（12文で約3分40秒かかる）。
+        return Go2Sink(files)
     return LocalSink() if name == "local" else NullSink()
 
 
@@ -149,10 +161,27 @@ async def serve(sink_name: str, topic: str, status_topic: str) -> None:
     node.create_timer(1.0, publish_status)
     spinner = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     spinner.start()
+    # SIGINT/SIGTERM（mat_navigate.pyの終了処理）では、再生中の案内の後でGo2との接続を正しく閉じてから終わる。
+    stop = asyncio.Event()
+
+    def request_stop():
+        stop.set()
+        wake.set()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(signum, request_stop)
     try:
         try:
             sink = make_sink(sink_name)
-            await sink.__aenter__()
+            entering = asyncio.ensure_future(sink.__aenter__())
+            stopping = asyncio.ensure_future(stop.wait())
+            await asyncio.wait({entering, stopping}, return_when=asyncio.FIRST_COMPLETED)
+            stopping.cancel()
+            if not entering.done():  # 接続・準備中に終了を求められた
+                entering.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await entering
+                return
+            entering.result()
         except Exception as exc:
             with lock:
                 state.update(state="error", error=f"{type(exc).__name__}: {exc}")
@@ -163,10 +192,16 @@ async def serve(sink_name: str, topic: str, status_topic: str) -> None:
                 state.update(ready=True, state="ready")
             publish_status()
             print(f"{topic}の案内を読み上げます（{sink_name}）。", flush=True)
-            while True:
-                await wake.wait()
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(wake.wait(), 1.0)
+                except asyncio.TimeoutError:
+                    # 案内がない間も接続を確かめる。切れていれば終了し、走行側が検知して止まる。
+                    if hasattr(sink, "check"):
+                        sink.check()
+                    continue
                 wake.clear()
-                while (item := select_next(pending, time.monotonic())) is not None:
+                while not stop.is_set() and (item := select_next(pending, time.monotonic())) is not None:
                     key = item["key"]
                     with lock:
                         state["playing"] = key
@@ -189,7 +224,8 @@ def main(argv=None) -> int:
     commands.add_parser("prepare", help="TTSで日本語のWAVを作成（OpenRouterのキーとffmpegが必要）")
     commands.add_parser("check", help="WAVが揃っているか確認する")
     play = commands.add_parser("run", help="ROSの案内を読み上げる")
-    play.add_argument("--sink", choices=("go2", "local", "none"), default="go2")
+    play.add_argument("--sink", choices=SINKS, default="go2",
+                      help="go2: WebRTC音声トラックで送る（既定） / go2-upload: AudioHubへアップロード（遅い）")
     play.add_argument("--topic", default="/navigation/announcement")
     play.add_argument("--status-topic", default="/navigation/voice_status")
     args = parser.parse_args(argv)

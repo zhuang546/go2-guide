@@ -14,6 +14,12 @@ ros2 run go2_guide guide_voice run --sink local # PCのスピーカーで単体�
 
 状態は`/navigation/voice_status`（JSON）に出します。下の`obstacle_voice`・`mat_result_voice`とは同時に使いません。
 
+Go2への送り方（`--sink go2`、既定）：PCのWAVをWebRTCの音声トラックで流し、Go2のスピーカーで鳴らします
+（`integration/go2_stream.py`）。Go2へのアップロードが不要なので、接続から約1.5秒で準備ができます。
+以前のAudioHubへのアップロード方式は12文で約3分40秒かかり、走行前の準備待ち（120秒）に間に合わなかったため、
+予備（`--sink go2-upload`）として残しています。2026-12-09の実機で、Go2のマイクで拾った音量が
+両方式で同程度（最大3105と3786、無音時は約430）になることを確認しました。
+
 ## obstacle_voice（障害物の3イベントだけを読み上げる単体版）
 
 navigationの`obstacle_arbiter`が`/navigation/guide_event`に出す案内イベントを、
