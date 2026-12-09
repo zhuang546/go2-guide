@@ -3,7 +3,8 @@
 入力：detections（object_detectorのJSON）、proximity（lidar_proximityのJSON）、
 navigation_state（turn_guideのJSON。navigationとdetour_obstacleを使う）。
 出力：guide_event（std_msgs/String。STATIC_OBSTACLE / MOVING_OBSTACLE / PATH_CLEAR / SLOW_DOWN）、
-hold（std_msgs/Bool。trueの間はgo2_velocity_bridgeが停止する）、
+hold（std_msgs/Bool。trueの間はgo2_velocity_bridgeが停止する。人の通過待ちに加え、
+カメラ・YOLOの検出が途切れている間もtrue＝人の有無が分からないまま進まない）、
 speed_scale（std_msgs/Float32。人以外の障害物の手前で前進速度に掛ける倍率。1.0は通常）、
 obstacle_guard（JSON状態）。
 速度指令は直接送らない。
@@ -31,7 +32,7 @@ class ObstacleArbiter(Node):
             return self.declare_parameter(name, default).value
 
         defaults = GuardConfig()
-        self._config = GuardConfig(**{f.name: float(p(f.name, getattr(defaults, f.name)))
+        self._config = GuardConfig(**{f.name: type(getattr(defaults, f.name))(p(f.name, getattr(defaults, f.name)))
                                       for f in fields(GuardConfig)})
         self._labels = set(p("dynamic_labels", ["person"]))
         self._detection_timeout = p("detection_timeout", 1.0)
@@ -83,10 +84,15 @@ class ObstacleArbiter(Node):
         for event in self._policy.update(now, executing, blocking, nearby, detour, front):
             self._event_pub.publish(String(data=event))
             self.get_logger().info(f"案内イベント：{event}")
-        self._hold_pub.publish(Bool(data=self._policy.blocked))
+        # 検出が途切れた間は止まって待つ（走行の中止は、途切れが長く続いた場合だけ走行側が判断する）。
+        # 人で止まらない設定（person_stop=false）では、検出の途切れでも止まらない（止める理由がない）。
+        camera_hold = status != "OK" and self._config.person_stop
+        hold = self._policy.blocked or camera_hold
+        self._hold_pub.publish(Bool(data=hold))
         self._speed_pub.publish(Float32(data=float(self._policy.speed_scale)))
         self._status_pub.publish(String(data=json.dumps({
-            "status": status, "hold": self._policy.blocked, "slow": self._policy.slow,
+            "status": status, "hold": hold, "person_hold": self._policy.blocked, "camera_hold": camera_hold,
+            "person_stop": self._config.person_stop, "slow": self._policy.slow,
             "speed_scale": self._policy.speed_scale, "person_blocking": blocking,
             "person_near": nearby, "lidar_front_m": front, "navigation_executing": executing,
             "detour_obstacle": obstacle if isinstance(obstacle, dict) else None,

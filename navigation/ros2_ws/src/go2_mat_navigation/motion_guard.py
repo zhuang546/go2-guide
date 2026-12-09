@@ -3,7 +3,11 @@ import math
 
 MAX_LINEAR_MPS = .23        # 既定の前進上限（実機で確認済みの値）
 MAX_YAW_RAD_S = .4
-MIN_SPEED_MPS, SPEED_CEILING_MPS = .05, .5   # --max-speedで指定できる範囲
+MIN_SPEED_MPS, SPEED_CEILING_MPS = .05, 1.2   # --max-speedで指定できる範囲
+# GO2はこれより遅い前進指令では歩き出さない（2026-12-09実機：0.12〜0.14 m/sの指令が30秒続いても
+# 10 cm未満しか進まず、Nav2が「Failed to make progress」。0.23 m/sでは走行できていた）。推定値。
+MIN_WALK_MPS = .2
+WALK_FLOOR_FROM_MPS = .05   # これ以上の前進指令だけ持ち上げる（旋回中のごく小さい前進は持ち上げない）
 
 
 def checked_speed(value):
@@ -20,6 +24,17 @@ def scaled_velocity(velocity, hold, speed_scale):
         return None
     scale = speed_scale if math.isfinite(speed_scale) else 0.
     return (velocity[0] * min(1., max(0., scale)), velocity[1])
+
+
+def walk_floor(velocity, max_linear):
+    """前進指令がGO2の歩き出す速度より遅ければMIN_WALK_MPS（ただしmax_linear以下）へ持ち上げる。"""
+    if velocity is None:
+        return None
+    x, z = velocity
+    floor = min(MIN_WALK_MPS, max_linear)
+    if WALK_FLOOR_FROM_MPS <= x < floor:
+        x = floor
+    return (x, z)
 
 
 def allowed_velocity(now, command, command_time, state_time, scan_time, active_time, active,

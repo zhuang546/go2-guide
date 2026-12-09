@@ -30,7 +30,7 @@ def test_speed_yaw_and_options():
     assert cmd[cmd.index("--camera") + 1] == "none"
 
 
-@pytest.mark.parametrize("argv", [("Z99", "F03"), ("D10", "D10"), ("D10", "F03", "--speed", "1.0")])
+@pytest.mark.parametrize("argv", [("Z99", "F03"), ("D10", "D10"), ("D10", "F03", "--speed", "1.5")])
 def test_invalid_inputs_are_rejected_before_starting(argv):
     with pytest.raises(ValueError):
         command(*argv)

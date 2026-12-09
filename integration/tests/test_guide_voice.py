@@ -40,3 +40,68 @@ def test_missing_audio_detects_changed_text(tmp_path):
     changed = dict(PHRASES, straight="まっすぐ")
     (tmp_path / "go2guide_nav_ja.json").write_text(json.dumps(changed, ensure_ascii=False), encoding="utf-8")
     assert missing_audio(tmp_path) == ["straight"]
+
+
+def test_stream_pcm_is_48k_mono_with_same_length(tmp_path):
+    import wave
+
+    import numpy as np
+
+    from integration.go2_stream import RATE, load_pcm
+    path = tmp_path / "tone.wav"
+    tone = (np.sin(np.arange(44100) * 2 * np.pi * 440 / 44100) * 10000).astype("<i2")
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(2)
+        out.setsampwidth(2)
+        out.setframerate(44100)
+        out.writeframes(np.repeat(tone, 2).tobytes())        # 1秒のステレオ
+    pcm = load_pcm(path)
+    assert pcm.dtype == np.int16 and pcm.size == RATE         # 48kHz・モノラルで1秒のまま
+    assert 9000 < np.abs(pcm).max() <= 10000
+
+
+def test_go2_sink_streams_and_upload_is_only_a_fallback():
+    from integration.go2_stream import Go2StreamSink
+    from integration.guide_voice import SINKS, make_sink
+    from integration.obstacle_voice import Go2Sink
+    assert isinstance(make_sink("go2"), Go2StreamSink)
+    assert isinstance(make_sink("go2-upload"), Go2Sink)
+    assert "go2" in SINKS and "go2-upload" in SINKS
+
+
+def test_go2_stream_connect_retries_then_gives_up(monkeypatch):
+    import asyncio
+    import sys
+    import types
+
+    import pytest
+
+    from integration import go2_stream
+
+    fake_config = types.ModuleType("interaction.go2_voice.config")
+    fake_config.load_settings = lambda: object()
+    fake_conn = types.ModuleType("interaction.go2_voice.connection")
+    fake_conn.open_robot = None
+    monkeypatch.setitem(sys.modules, "interaction.go2_voice.config", fake_config)
+    monkeypatch.setitem(sys.modules, "interaction.go2_voice.connection", fake_conn)
+    monkeypatch.setattr(go2_stream, "CONNECT_RETRY_S", 0.0)
+
+    calls = []
+
+    async def flaky(self, open_robot, settings):
+        calls.append(1)
+        if len(calls) < go2_stream.CONNECT_ATTEMPTS:
+            raise RuntimeError("signaling port closed")
+        return self
+
+    monkeypatch.setattr(go2_stream.Go2StreamSink, "_connect", flaky)
+    sink = go2_stream.Go2StreamSink([])
+    assert asyncio.run(sink.__aenter__()) is sink
+    assert len(calls) == go2_stream.CONNECT_ATTEMPTS
+
+    async def always_fail(self, open_robot, settings):
+        raise RuntimeError("signaling port closed")
+
+    monkeypatch.setattr(go2_stream.Go2StreamSink, "_connect", always_fail)
+    with pytest.raises(RuntimeError):
+        asyncio.run(go2_stream.Go2StreamSink([]).__aenter__())

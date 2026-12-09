@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 import yaml
 
@@ -18,3 +19,22 @@ def test_calibration_is_not_guessed(tmp_path):
     path.write_text(yaml.safe_dump(data))
     with pytest.raises(ValueError):
         load_calibration(path)
+
+
+def test_intrinsics_follow_the_downscaled_image():
+    from go2_perception.camera_bridge import scale_intrinsics
+    k = np.array([[900., 0., 640.], [0., 900., 360.], [0., 0., 1.]])
+    scaled = scale_intrinsics((1280, 720), k, (640, 360))
+    assert np.allclose(scaled, [[450., 0., 320.], [0., 450., 180.], [0., 0., 1.]])
+    assert scale_intrinsics((1280, 720), k, (1280, 720)) is k
+    assert scale_intrinsics((1280, 720), k, (640, 480)) is None   # 縦横比が違えば換算しない
+
+
+def test_camera_pipeline_reduces_before_color_conversion():
+    from go2_perception.gst_camera_node import DEFAULT_PIPELINE, build_pipeline, reduce_stage
+    text = build_pipeline(DEFAULT_PIPELINE, "eth0", reduce_stage(10.0, 640, 360))
+    assert "multicast-iface=eth0" in text
+    assert text.index("videorate drop-only=true max-rate=10") < text.index("videoscale") < text.index("videoconvert")
+    assert "video/x-raw,width=640,height=360" in text
+    original = build_pipeline(DEFAULT_PIPELINE, "", reduce_stage(0, 0, 0))
+    assert "videoscale" not in original and "videorate" not in original and "{" not in original

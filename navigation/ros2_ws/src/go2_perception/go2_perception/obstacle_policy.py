@@ -24,7 +24,10 @@ SLOW_DOWN = "SLOW_DOWN"
 @dataclass(frozen=True)
 class GuardConfig:
     # 停止判定。距離が分かる物体はLiDAR距離、分からない物体は画像上の位置と大きさで判定する。
-    stop_distance: float = 2.0          # これより近い前方の人で停止[m]
+    # 距離は機体の前端からの空き（base_linkからの距離 − front_offset）。LiDARは機体（self_box、
+    # base_linkから前方0.4 mまで）を除いて測るので、base_link基準の0.3 mは観測できない。
+    stop_distance: float = 0.3          # 前端からこれより近い前方の人で停止[m]
+    front_offset: float = 0.35          # base_linkから機体前端まで[m]（Go2の全長約0.70 m）
     corridor_half_width: float = 0.6    # 通路とみなす左右の半幅[m]
     center_fraction: float = 0.5        # 画像中央のこの割合（幅）に枠の中心がある人を通路上とみなす
     min_height_ratio: float = 0.35      # 枠の高さが画像高さのこの割合以上なら近いとみなす（未校正時）
@@ -36,20 +39,25 @@ class GuardConfig:
     person_memory: float = 2.0          # 人を見てからこの秒数は静的障害物と言わない
     same_obstacle_radius: float = 1.0   # 通知済み地点からこれ以内の迂回は同じ障害物とみなす[m]
     # 人以外の障害物の手前での減速。
-    slow_distance: float = 1.2          # 前方の障害物（LiDAR）・迂回地点がこれ以内なら減速[m]
+    slow_distance: float = 0.3          # 前方の障害物（LiDAR）・迂回地点が機体の前端からこれ以内なら減速[m]
     slow_scale: float = 0.5             # 減速中の前進速度の倍率（0〜1）
     slow_release_time: float = 1.5      # 障害物が離れてからこの秒数で元の速度に戻す
     slow_announce_cooldown: float = 10.0  # SLOW_DOWNを再び出すまでの最短秒数
+    # Falseなら人でも停止せず、カメラ（YOLO）は動きに使わない。減速はLiDARの距離だけで、回避はNav2が行う。
+    person_stop: bool = True
 
 
 def in_corridor(obj, width, height, center_fraction, min_height_ratio,
-                stop_distance, corridor_half_width):
-    """1物体が前方の通路にいるか。distance_m/bearing_degがあれば優先し、なければ画像の枠で判定。"""
+                stop_distance, corridor_half_width, front_offset=0.0):
+    """1物体が前方の通路にいるか。distance_m/bearing_degがあれば優先し、なければ画像の枠で判定。
+
+    distance_m（base_link基準）があれば、前方距離からfront_offsetを引いた空きをstop_distanceと比べる。
+    """
     distance, bearing = obj.get("distance_m"), obj.get("bearing_deg")
     if distance is not None and bearing is not None:
         angle = radians(bearing)
         ahead, lateral = distance * cos(angle), distance * sin(angle)
-        return 0.0 <= ahead <= stop_distance and abs(lateral) <= corridor_half_width
+        return 0.0 <= ahead - front_offset <= stop_distance and abs(lateral) <= corridor_half_width
     x1, y1, x2, y2 = obj["bbox"]
     return (abs((x1 + x2) / 2.0 - width / 2.0) <= center_fraction * width / 2.0
             and (y2 - y1) >= min_height_ratio * height)
@@ -58,8 +66,9 @@ def in_corridor(obj, width, height, center_fraction, min_height_ratio,
 def assess(detections, labels, lidar_front_m, config):
     """検出JSON（detections）から(blocking, nearby)を返す。
 
-    blocking：停止すべき人がいる。画像だけで判定した人は、LiDARの前方距離が分かっていて
-    stop_distanceより遠い場合は採用しない（遠くの観客などで止まらないため）。
+    blocking：停止すべき人がいる。画像だけで判定した人（未校正のカメラでは常にこちら）は、
+    LiDARの前方距離から機体前端までの空き（lidar_front_m − front_offset）がstop_distanceより
+    大きい場合は採用しない（遠くの人で止まらないため）。
     lidar_front_mがNone（観測不足・未受信）なら画像の判定を採用する（止まる側に倒す）。
     nearby：静的障害物の通知を控えるべき人がいる。
     """
@@ -72,8 +81,9 @@ def assess(detections, labels, lidar_front_m, config):
         if camera_only and (width <= 0 or height <= 0 or len(obj.get("bbox") or []) != 4):
             continue
         if in_corridor(obj, width, height, config.center_fraction, config.min_height_ratio,
-                       config.stop_distance, config.corridor_half_width):
-            if not camera_only or lidar_front_m is None or lidar_front_m <= config.stop_distance:
+                       config.stop_distance, config.corridor_half_width, config.front_offset):
+            if (not camera_only or lidar_front_m is None
+                    or lidar_front_m - config.front_offset <= config.stop_distance):
                 blocking = True
         if in_corridor(obj, width, height, config.visible_center_fraction,
                        config.visible_height_ratio, config.static_announce_distance + 1.0,
@@ -106,13 +116,16 @@ class ObstaclePolicy:
         更新する。イベントは案内中（EXECUTING）だけ出す。
         """
         c = self.config
+        if not c.person_stop:
+            blocking = False  # 人でも止まらない（カメラは動きに使わない）
         if blocking:
             self.blocked, self._last_blocking = True, now
         elif self.blocked and now - self._last_blocking >= c.clear_time:
             self.blocked = False
         if blocking or nearby:
             self._last_person = now
-        distances = [d for d in (obstacle_distance, detour[2] if detour is not None else None)
+        # 距離はbase_link基準なので、機体の前端からの空きに直して比べる。
+        distances = [d - c.front_offset for d in (obstacle_distance, detour[2] if detour is not None else None)
                      if d is not None and d >= 0.0]
         was_slow = self.slow
         if distances and min(distances) <= c.slow_distance:
@@ -139,8 +152,9 @@ class ObstaclePolicy:
             self._announced_points.append((detour[0], detour[1]))
             events.append(STATIC_OBSTACLE)
         # 減速の案内は、人で止まっている間・人の近く・迂回の案内と同時には出さない（人は別の案内がある）。
+        # 人で止まらない設定（person_stop=False）では、人の近くでも減速を案内する。
         if (self.slow and not was_slow and not self.blocked and STATIC_OBSTACLE not in events
-                and now - self._last_person > c.person_memory
+                and (not c.person_stop or now - self._last_person > c.person_memory)
                 and now - self._last_slow_announce >= c.slow_announce_cooldown):
             self._last_slow_announce = now
             events.append(SLOW_DOWN)

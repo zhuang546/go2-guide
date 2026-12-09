@@ -10,11 +10,15 @@ FIELDS = {
     'proximity': ('status', 'sectors'),
     'navigation_state': ('navigation', 'motion', 'guidance', 'avoidance', 'detour_obstacle'),
     'obstacle_event': ('label', 'distance_m', 'bearing_deg', 'side'),
-    'obstacle_guard': ('status', 'hold', 'slow', 'person_blocking', 'lidar_front_m'),
+    'obstacle_guard': ('status', 'hold', 'camera_hold', 'slow', 'person_blocking', 'lidar_front_m'),
     'builtin_avoid': ('status', 'original_enable', 'current_enable'),
 }
 # 1回の目的地の最後に読み上げる案内（go2_perception/announcer.pyのFINAL_KEYS）。
 FINAL_VOICE_KEYS = ('arrived', 'stopped', 'start_failed')
+# カメラ・YOLOの検出が途切れても、この秒数まではobstacle_arbiterのholdで止まって待つだけにする。
+# 2コアのVMでは検出が数秒途切れることがあり（2026-12-09実機で最大約4秒）、1回の途切れで案内全体を
+# 中止しないため。途切れている間は停止しているので、人の前で進むことはない。
+CAMERA_STALE_GRACE = 5.0
 
 
 class PerceptionMonitor:
@@ -26,6 +30,7 @@ class PerceptionMonitor:
         self.require_guard = require_guard
         self.verbose = verbose
         self.guard, self.guard_received = None, -float('inf')
+        self.camera_stale_since = None
         self.printed = {}
         for topic in tuple(FIELDS) + ('guide_event', 'announcement'):
             node.create_subscription(String, '/navigation/' + topic,
@@ -50,6 +55,10 @@ class PerceptionMonitor:
             self.proximity, self.received = data, now
         elif topic == 'obstacle_guard':
             self.guard, self.guard_received = data, now
+            if data.get('status') != 'CAMERA_STALE':
+                self.camera_stale_since = None
+            elif self.camera_stale_since is None:
+                self.camera_stale_since = now
         if not self.verbose and topic in ('proximity', 'navigation_state'):
             return
         summary = {key: data.get(key) for key in FIELDS[topic]}
@@ -69,8 +78,16 @@ class PerceptionMonitor:
             # カメラが止まると人の前で停止できないため、案内を始めない／中止する。
             if now - self.guard_received > 1.0:
                 return '人の検出による停止判定が未受信または古いです: /navigation/obstacle_guard'
-            if self.guard.get('status') != 'OK':
-                return 'カメラ・YOLOの検出を確認してください: ' + str(self.guard.get('status'))
+            status = self.guard.get('status')
+            if self.guard.get('person_stop') is False:
+                return None  # 人で止まらない設定ではカメラを動きに使わないので、映像の有無で止めない
+            if status == 'CAMERA_STALE' and self.camera_stale_since is not None:
+                stale = now - self.camera_stale_since
+                if stale < CAMERA_STALE_GRACE:
+                    return None  # holdで停止して検出の再開を待っている
+                return f'カメラ・YOLOの検出が{stale:.1f}秒途切れています: CAMERA_STALE'
+            if status != 'OK':
+                return 'カメラ・YOLOの検出を確認してください: ' + str(status)
         return None
 
 

@@ -78,3 +78,15 @@ def test_directions_ignored_when_not_navigating():
     assert a.on_direction("STRAIGHT", 0.0) == []
     assert a.tick(5.0) == []
     assert a.view()["icon"] == "idle"
+
+
+def test_camera_hold_is_not_reported_as_a_person():
+    a = GuideAnnouncer()
+    start(a)
+    a.on_guard({"hold": True, "person_hold": False, "camera_hold": True, "slow": False})
+    view = a.view()
+    assert view["icon"] == "hold" and "カメラ" in view["detail"] and "人" not in view["detail"]
+    a.on_guard({"hold": True, "person_hold": True, "camera_hold": False, "slow": False})
+    assert "前方に人がいます" in a.view()["detail"]
+    a.on_guard({"hold": True, "slow": False})                    # person_holdの無い古い配信側
+    assert "前方に人がいます" in a.view()["detail"]

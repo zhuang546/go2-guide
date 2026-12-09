@@ -317,8 +317,12 @@ def test_arbiter_holds_for_person_and_announces_events_only_while_navigating():
         person = {"width": 640, "height": 480, "objects": [
             {"label": "person", "confidence": 0.9, "bbox": [270, 100, 370, 400]}]}
         node._receive("navigation_state", String(data='{"navigation": "EXECUTING"}'))
-        node._receive("proximity", String(data='{"status": "OK", "sectors": {"front": {"distance_m": 1.2}}}'))
+        # 2 m先の人では止まらない（停止は機体の前端から0.3 m以内）。
+        node._receive("proximity", String(data='{"status": "OK", "sectors": {"front": {"distance_m": 2.0}}}'))
         node._receive("detections", String(data=json.dumps(person)))
+        node._tick()
+        assert node._event_pub.messages == [] and node._hold_pub.messages[-1].data is False
+        node._receive("proximity", String(data='{"status": "OK", "sectors": {"front": {"distance_m": 0.6}}}'))
         node._tick()
         assert [m.data for m in node._event_pub.messages] == ["MOVING_OBSTACLE"]
         assert node._hold_pub.messages[-1].data is True

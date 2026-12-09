@@ -57,7 +57,7 @@ class CommandTest(unittest.TestCase):
 class SpeedAndObstacleTest(unittest.TestCase):
     def test_speed_parameter_range(self):
         self.assertEqual(checked_speed(.15), .15)
-        for bad in (0., .01, .6, float('nan'), float('inf')):
+        for bad in (0., .01, 1.3, float('nan'), float('inf')):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 checked_speed(bad)
 
@@ -100,7 +100,7 @@ class IntegratedCommandTest(unittest.TestCase):
     def test_camera_needs_interface_and_speed_is_checked(self):
         with patch.dict('os.environ', {'GO2_NETWORK_INTERFACE': ''}):
             self.assertEqual(self.run_main(['--with-perception', '--network-interface', ''])[0], 2)
-        self.assertEqual(self.run_main(['--max-speed', '0.9'])[0], 2)
+        self.assertEqual(self.run_main(['--max-speed', '1.5'])[0], 2)
 
     def test_integrated_arguments_reach_ros(self):
         code, args = self.run_main(['--live', '--map-verified', '--with-perception', '--network-interface', 'eth0',
@@ -119,6 +119,67 @@ class IntegratedCommandTest(unittest.TestCase):
         command = navigate.perception_command(args, setup_mat=True)
         self.assertIn('disable_builtin_avoid:=false', command)
         self.assertIn('odom_topic:=/odom', command)
+
+
+class CameraStallTest(unittest.TestCase):
+    """カメラ・YOLOの短い途切れは停止して待ち、長く続いたときだけ走行を中止する。"""
+
+    def monitor(self):
+        import perception_monitor
+
+        class Node:
+            def create_subscription(self, *args, **kwargs):
+                pass
+        return perception_monitor, perception_monitor.PerceptionMonitor(Node(), require_guard=True)
+
+    def feed(self, monitor, clock, status):
+        class Message:
+            data = '{"status": "' + status + '", "hold": true}'
+        with patch('perception_monitor.time.monotonic', return_value=clock):
+            monitor.receive('proximity', type('M', (), {'data': '{"status": "OK"}'})())
+            monitor.receive('obstacle_guard', Message())
+            return monitor.ready_reason()
+
+    def test_short_stall_waits_and_long_stall_stops(self):
+        module, monitor = self.monitor()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.feed(monitor, 100., 'OK'))
+            self.assertIsNone(self.feed(monitor, 101., 'CAMERA_STALE'))
+            self.assertIsNone(self.feed(monitor, 101. + module.CAMERA_STALE_GRACE - .1, 'CAMERA_STALE'))
+            self.assertIn('途切れ', self.feed(monitor, 101. + module.CAMERA_STALE_GRACE + .1, 'CAMERA_STALE'))
+            self.assertIsNone(self.feed(monitor, 110., 'OK'))          # 再開で計測をやり直す
+            self.assertIsNone(self.feed(monitor, 111., 'CAMERA_STALE'))
+            self.assertIn('NO_DATA', self.feed(monitor, 112., 'NO_DATA'))  # 一度も検出がない場合は待たない
+
+    def test_stall_is_ignored_when_people_do_not_stop_the_robot(self):
+        _, monitor = self.monitor()
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            for clock, status in ((100., 'NO_DATA'), (101., 'CAMERA_STALE'), (120., 'CAMERA_STALE')):
+                message = type('M', (), {'data': '{"status": "%s", "hold": false, "person_stop": false}' % status})()
+                with patch('perception_monitor.time.monotonic', return_value=clock):
+                    monitor.receive('proximity', type('M', (), {'data': '{"status": "OK"}'})())
+                    monitor.receive('obstacle_guard', message)
+                    self.assertIsNone(monitor.ready_reason())
+
+
+
+class WalkFloorTest(unittest.TestCase):
+    """GO2が歩き出さない遅い前進指令は、歩ける速度まで持ち上げる。"""
+
+    def test_slow_forward_is_raised_to_walking_speed(self):
+        from motion_guard import MIN_WALK_MPS, walk_floor
+        self.assertEqual(walk_floor((0.134, 0.02), 0.15), (0.15, 0.02))       # 上限0.15なら上限まで
+        self.assertEqual(walk_floor((0.134, 0.02), 1.2), (MIN_WALK_MPS, 0.02))
+        self.assertEqual(walk_floor((0.3, 0.0), 1.2), (0.3, 0.0))              # 速い指令はそのまま
+        self.assertEqual(walk_floor((0.016, -0.4), 1.2), (0.016, -0.4))       # 旋回中のごく小さい前進
+        self.assertEqual(walk_floor((0.0, 0.4), 1.2), (0.0, 0.4))
+        self.assertIsNone(walk_floor(None, 1.2))                               # 停止（hold等）はそのまま
+
+    def test_speed_ceiling_allows_fast_runs(self):
+        self.assertEqual(checked_speed(1.2), 1.2)
+        with self.assertRaises(ValueError):
+            checked_speed(1.3)
 
 
 if __name__ == '__main__':

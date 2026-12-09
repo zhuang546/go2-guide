@@ -25,6 +25,22 @@ def load_calibration(path):
     return size, k, d
 
 
+def scale_intrinsics(size, k, image_size):
+    """校正時の解像度sizeのKを、縦横比が同じ別解像度image_sizeに換算する。比が違えばNone。
+
+    単純な拡大縮小なら歪み係数は正規化座標上の値なのでそのまま使える。
+    """
+    (width, height), (to_width, to_height) = size, image_size
+    if (width, height) == (to_width, to_height):
+        return k
+    if min(width, height, to_width, to_height) <= 0 or abs(width * to_height - height * to_width) > 0.01 * width * to_height:
+        return None
+    scaled = np.array(k, dtype=float)
+    scaled[0, :] *= to_width / width
+    scaled[1, :] *= to_height / height
+    return scaled
+
+
 class Go2Camera(Node):
     def __init__(self):
         super().__init__("go2_camera")

@@ -66,6 +66,7 @@ class GuideAnnouncer:
         self.remaining_m = None
         self.direction = None         # 画面に出す現在の方向キー（straight等）
         self.hold = self.slow = False
+        self.person_hold = True       # holdの理由（True=人の通過待ち、False=カメラ・YOLOの途切れ）
         self.last_text = ""
         self._pending = None          # (方向キー, 最初に見た時刻)
         self._announced_direction = None
@@ -157,7 +158,7 @@ class GuideAnnouncer:
         if key is None:
             return []
         if key == "person_stop":
-            self.hold = True
+            self.hold = self.person_hold = True
         elif key == "resume":
             self.hold = False
             # 止まっている間に変わった方向は、再開後に落ち着いてから改めて読む。
@@ -171,6 +172,8 @@ class GuideAnnouncer:
         """obstacle_arbiterの状態で画面の停止・減速表示を合わせる（読み上げはイベントだけ）。"""
         if isinstance(data.get("hold"), bool):
             self.hold = data["hold"]
+            # holdの理由。person_holdが無い古い配信側は人の通過待ちとみなす。
+            self.person_hold = bool(data.get("person_hold", self.hold))
         if isinstance(data.get("slow"), bool):
             self.slow = data["slow"]
 
@@ -190,7 +193,7 @@ class GuideAnnouncer:
         title = TITLES.get(icon, "")
         notes = []
         if self.phase == "navigating" and self.hold:
-            notes.append("前方に人がいます")
+            notes.append("前方に人がいます" if self.person_hold else "カメラの映像を確認しています")
         elif self.phase == "navigating" and self.slow:
             notes.append("減速中（障害物が近い）")
         if self.destination and self.phase in ("planning", "navigating", "arrived"):
