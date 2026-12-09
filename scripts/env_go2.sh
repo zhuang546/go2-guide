@@ -8,6 +8,8 @@
 #             → Cyclone DDSのNIC設定 → navigation/ros2_ws/install
 # NIC名は環境変数GO2_NETWORK_INTERFACE、scripts/go2_local.env、192.168.123.xのアドレスを持つNICの順に決める。
 # 成功で0、ROS・venvがない場合は1を返す（NICが見つからないだけなら警告して0）。
+# 環境変数で場所を変えられる（Docker用。scripts/classroom/）：GO2_VENV（既定 navigation/.venv）、
+# GO2_COLCON_BASE（build/install/logを置く場所。既定 navigation/ros2_ws）。
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     echo "このファイルは source scripts/env_go2.sh で読み込んでください。" >&2
@@ -65,10 +67,13 @@ _go2_resolve_nic() {
 
 # go2_perception・go2_guideが未ビルド、またはソースがビルドより新しければcolconでビルドする。
 go2_build_if_needed() {
-    local ws="$GO2_GUIDE_REPO/navigation/ros2_ws" py="$GO2_GUIDE_REPO/navigation/.venv/bin/python"
-    local pkg stamp started need=()
+    local ws="$GO2_GUIDE_REPO/navigation/ros2_ws" py="$GO2_VENV_DIR/bin/python"
+    local base="${GO2_COLCON_BASE:-$GO2_GUIDE_REPO/navigation/ros2_ws}" pkg stamp started need=() paths=()
+    if [[ -n "${GO2_COLCON_BASE:-}" ]]; then
+        paths=(--build-base "$base/build" --install-base "$base/install")
+    fi
     for pkg in go2_perception go2_guide; do
-        stamp="$ws/install/$pkg/.go2_build_stamp"
+        stamp="$base/install/$pkg/.go2_build_stamp"
         if [[ ! -f "$stamp" ]] || [[ -n "$(find "$ws/src/$pkg" -type f -newer "$stamp" \
                 ! -path '*/__pycache__/*' ! -path '*/.pytest_cache/*' ! -name '*.pyc' -print -quit)" ]]; then
             need+=("$pkg")
@@ -82,17 +87,18 @@ go2_build_if_needed() {
     _go2_say "ビルドします: ${need[*]}"
     started="$(mktemp)"
     # 仮想環境のPythonでビルドし、ros2 run/launchがultralytics等を使えるようにする。
-    if ! (cd "$ws" && "$py" -m colcon build --symlink-install --packages-select "${need[@]}"); then
+    if ! (cd "$ws" && "$py" -m colcon ${GO2_COLCON_BASE:+--log-base "$base/log"} build --symlink-install \
+            "${paths[@]}" --packages-select "${need[@]}"); then
         rm -f "$started"
-        _go2_say "ビルドに失敗しました。上の出力と $ws/log/latest_build を確認してください。"
+        _go2_say "ビルドに失敗しました。上の出力と ${base}/log/latest_build を確認してください。"
         return 1
     fi
     for pkg in "${need[@]}"; do
-        touch -r "$started" "$ws/install/$pkg/.go2_build_stamp"
+        touch -r "$started" "$base/install/$pkg/.go2_build_stamp"
     done
     rm -f "$started"
     # shellcheck disable=SC1091
-    source "$ws/install/setup.bash"
+    source "$base/install/setup.bash"
 }
 
 _go2_env_main() {
@@ -117,13 +123,14 @@ _go2_env_main() {
         _go2_say "警告: unitree_ros2がありません（$unitree）。Go2のTopic型が使えません。bash scripts/setup_once.sh を実行してください。"
     fi
 
-    if [[ ! -x "$repo/navigation/.venv/bin/python" ]]; then
-        _go2_say "navigation/.venv がありません。先に bash scripts/setup_once.sh を実行してください。"
+    export GO2_VENV_DIR="${GO2_VENV:-$repo/navigation/.venv}"
+    if [[ ! -x "$GO2_VENV_DIR/bin/python" ]]; then
+        _go2_say "$GO2_VENV_DIR がありません。先に bash scripts/setup_once.sh を実行してください。"
         return 1
     fi
-    if [[ "${VIRTUAL_ENV:-}" != "$repo/navigation/.venv" ]]; then
+    if [[ "${VIRTUAL_ENV:-}" != "$GO2_VENV_DIR" ]]; then
         # shellcheck disable=SC1091
-        source "$repo/navigation/.venv/bin/activate"
+        source "$GO2_VENV_DIR/bin/activate"
     fi
 
     export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
@@ -131,9 +138,10 @@ _go2_env_main() {
     export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
     _go2_resolve_nic
 
-    if [[ -f "$repo/navigation/ros2_ws/install/setup.bash" ]]; then
+    local install="${GO2_COLCON_BASE:-$repo/navigation/ros2_ws}/install"
+    if [[ -f "$install/setup.bash" ]]; then
         # shellcheck disable=SC1091
-        source "$repo/navigation/ros2_ws/install/setup.bash"
+        source "$install/setup.bash"
     fi
     _go2_say "環境を読み込みました（NIC: ${GO2_NETWORK_INTERFACE:-未設定}、ROS_DOMAIN_ID: $ROS_DOMAIN_ID）。"
 }

@@ -62,7 +62,7 @@ apt_packages=(
     ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-pointcloud-to-laserscan ros-humble-rviz2
     gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
     python3-gi gir1.2-gst-plugins-base-1.0
-    ffmpeg alsa-utils fonts-noto-cjk
+    ffmpeg alsa-utils fonts-noto-cjk portaudio19-dev python3-dev
 )
 missing=()
 for package in "${apt_packages[@]}"; do

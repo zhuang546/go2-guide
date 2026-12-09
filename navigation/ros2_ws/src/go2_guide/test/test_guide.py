@@ -40,3 +40,17 @@ def test_invalid_inputs_are_rejected_before_starting(argv):
 def test_dry_run_prints_without_starting(capsys):
     assert guide.main(["D10", "F03", "--voice", "none", "--network-interface", "eth0", "--dry-run"]) == 0
     assert "mat_navigate.py" in capsys.readouterr().out
+
+
+def test_python_for_prefers_go2_venv(tmp_path, monkeypatch):
+    # Dockerでは/opt/go2venvを使い、ホストで作ったnavigation/.venv（別のPython版）を使わない。
+    from go2_guide.repo import python_for
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text("")
+    (tmp_path / "navigation" / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / "navigation" / ".venv" / "bin" / "python").write_text("")
+    monkeypatch.setenv("GO2_VENV", str(tmp_path / "venv"))
+    assert python_for(tmp_path) == str(venv / "python")
+    monkeypatch.delenv("GO2_VENV")
+    assert python_for(tmp_path) == str(tmp_path / "navigation" / ".venv" / "bin" / "python")

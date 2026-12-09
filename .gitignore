@@ -38,3 +38,6 @@ navigation/ros2_ws/src/go2_mat_navigation/logs/
 
 # Local Korean originals (all directories)
 kor_*
+
+# scripts/classroom（Docker）のコンテナ専用のビルド結果
+navigation/.docker_colcon/

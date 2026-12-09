@@ -3,6 +3,8 @@ Go2 Guide — A Robotic Guide Dog Prototype
 
 ## クイックスタート（Ubuntu 22.04 + ROS 2 Humble）
 
+Ubuntu 24.04などROS 2 Humbleを直接入れられないPC（授業用PCなど）では、Dockerで同じ環境を使います：[scripts/classroom/README.md](scripts/classroom/README.md)
+
 ```bash
 git clone https://github.com/zhuang546/go2-guide.git && cd go2-guide
 bash scripts/setup_once.sh                       # 一度だけ：apt・unitree_ros2・venv・設定・ビルド・案内音声

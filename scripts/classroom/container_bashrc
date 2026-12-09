@@ -1,0 +1,5 @@
+# shell.sh가 컨테이너 안에서 여는 bash의 설정（직접 쓰지 않음）。
+[ -f /etc/bash.bashrc ] && . /etc/bash.bashrc
+PS1='(go2-docker) \w\$ '
+# ROS・venv・NIC 설정을 읽고、필요하면 빌드한다。
+. /workspace/scripts/env_go2.sh && go2_build_if_needed
