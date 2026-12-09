@@ -65,10 +65,10 @@
   </style>
 </head>
 <body>
-<main>
+<main data-audio="pc">
   <h1>Go2 目的地の音声デモ</h1>
   <p>「録音開始」を押して、「こんにちは」「どこに行けるの？」などとGo2に話しかけてください。話し終えたら「録音終了」を押します。行き先を読み上げられたら、もう一度録音して返事をしてください。</p>
-  <p>このデモではPCのマイクとスピーカーを使い、目的地を画面に表示します。録音と読み上げにはOpenRouterを使用します。</p>
+  <p><span id="audio-device">PC</span>のマイクとスピーカーを使います。録音と読み上げにはOpenRouterを使い、目的地はシミュレーションに送ります。</p>
   <p id="status" class="status" role="status">デモを開始してください。</p>
   <div class="controls">
     <button id="start" type="button">開始</button>
@@ -99,6 +99,11 @@
   const coordinatesElement = document.querySelector('#coordinates');
   const historyElement = document.querySelector('#history');
   const messages = document.querySelector('#messages');
+  const go2Audio = document.querySelector('main').dataset.audio === 'go2';
+  const audio = go2Audio
+    ? { start: startGo2Recording, stop: stopGo2Recording }
+    : { start: startBrowserRecording, stop: stopBrowserRecording, play: queueBrowserSpeech };
+  if (go2Audio) document.querySelector('#audio-device').textContent = 'Go2';
   const candidateFormats = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
   const maxRecordingMs = 12000;
 
@@ -120,22 +125,26 @@
     const hasTurn = state === 'choose' || state === 'confirm';
     const canStart = ['idle', 'complete', 'guidance_failed'].includes(state);
     const blocked = !connected || busy || sending || openingMic || Boolean(playback);
+    const go2Recording = state === 'recording';
+    const isRecording = Boolean(recording) || go2Recording;
     startButton.hidden = !canStart;
-    startButton.disabled = blocked || Boolean(recording);
+    startButton.disabled = blocked || isRecording;
     startButton.textContent = state === 'idle' ? '開始' : 'もう一度試す';
-    recordButton.disabled = recording ? recording.recorder.state !== 'recording' : blocked || !hasTurn;
-    recordButton.textContent = recording ? '録音終了' : '録音開始';
-    recordButton.classList.toggle('recording', Boolean(recording));
+    if (go2Recording) recordButton.disabled = !connected || sending;
+    else if (recording) recordButton.disabled = recording.recorder.state !== 'recording';
+    else recordButton.disabled = blocked || !hasTurn;
+    recordButton.textContent = isRecording ? '録音終了' : '録音開始';
+    recordButton.classList.toggle('recording', isRecording);
     playButton.hidden = !playback?.needsGesture;
 
     let status = 'デモを開始してください。';
     if (!connected) status = 'デモサーバーへの再接続を待っています。';
     else if (playback?.needsGesture) status = 'ボタンを押してGo2の音声を再生してください。';
-    else if (playback) status = 'Go2の音声を再生しています。';
-    else if (openingMic) status = 'マイクを準備しています。';
-    else if (recording) status = '録音中です。話し終えたら「録音終了」を押してください。';
+    else if (playback || state === 'speaking') status = 'Go2の音声を再生しています。';
+    else if (openingMic || state === 'opening_mic') status = 'マイクを準備しています。';
+    else if (isRecording) status = '録音中です。話し終えたら「録音終了」を押してください。';
     else if (state === 'guiding') status = '案内デモを再生中です。';
-    else if (busy || sending) status = '処理中です。';
+    else if (busy || sending || state === 'processing') status = '処理中です。';
     else if (state === 'choose') status = '録音して、Go2に話しかけてください。';
     else if (state === 'confirm') status = '録音して、目的地を確認してください。';
     else if (state === 'complete') status = '案内デモが完了しました。';
@@ -163,15 +172,15 @@
     return data;
   }
 
-  async function submit(path, options) {
+  async function submit(path, options, { waitForReady = true } = {}) {
     sending = true;
-    busy = true;
+    if (waitForReady) busy = true;
     setError('');
     render();
     try {
       await request(path, { method: 'POST', ...options });
     } catch (error) {
-      busy = false;
+      if (waitForReady) busy = false;
       setError(`操作を受け付けられませんでした。${error.message}`);
     } finally {
       sending = false;
@@ -234,6 +243,11 @@
     void play(item);
   }
 
+  function queueBrowserSpeech(event) {
+    speechQueue.push(event);
+    playNextSpeech();
+  }
+
   function receive(event) {
     switch (event.type) {
       case 'ready':
@@ -247,8 +261,7 @@
         break;
       case 'speech':
         addMessage('Go2', event.text);
-        speechQueue.push(event);
-        playNextSpeech();
+        audio.play?.(event);
         break;
       case 'destination':
         destinationElement.textContent = `確認した目的地：${event.destination.name || event.destination.id}`;
@@ -274,7 +287,15 @@
     }
   }
 
-  function stopRecording() {
+  function startGo2Recording() {
+    return submit('/record/start');
+  }
+
+  function stopGo2Recording() {
+    return submit('/record/stop', {}, { waitForReady: false });
+  }
+
+  function stopBrowserRecording() {
     if (recording?.recorder.state !== 'recording') return;
     recording.recorder.stop();
     render();
@@ -340,7 +361,7 @@
     return trimAndEncode(decoded.getChannelData(0), decoded.sampleRate);
   }
 
-  async function startRecording() {
+  async function startBrowserRecording() {
     openingMic = true;
     setError('');
     render();
@@ -364,7 +385,7 @@
         failed = true;
         setError('録音できませんでした。マイクを確認してもう一度お試しください。');
       });
-      const timer = window.setTimeout(stopRecording, maxRecordingMs);
+      const timer = window.setTimeout(stopBrowserRecording, maxRecordingMs);
       recorder.addEventListener('stop', async () => {
         window.clearTimeout(timer);
         stream.getTracks().forEach(track => track.stop());
@@ -406,8 +427,8 @@
     void submit('/start');
   });
   recordButton.addEventListener('click', () => {
-    if (recording) stopRecording();
-    else void startRecording();
+    if (recording || state === 'recording') void audio.stop();
+    else void audio.start();
   });
   playButton.addEventListener('click', () => {
     if (playback?.needsGesture) void play(playback);

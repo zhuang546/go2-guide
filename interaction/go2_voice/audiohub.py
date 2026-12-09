@@ -9,6 +9,7 @@ import json
 import wave
 from pathlib import Path
 
+from unitree_webrtc_connect.constants import RTC_TOPIC
 from unitree_webrtc_connect.webrtc_audiohub import WebRTCAudioHub
 
 
@@ -21,11 +22,47 @@ def _audio_items(response: dict) -> list[dict]:
     return data.get("audio_list", []) if isinstance(data, dict) else []
 
 
-async def play_wav(robot, filename: Path, *, delete_after: bool = True) -> None:
+async def _play_until_finished(robot, hub, audio_id, duration):
+    pub_sub = robot.datachannel.pub_sub
+    topic = RTC_TOPIC["AUDIO_HUB_PLAY_STATE"]
+    started = False
+    finished = asyncio.Event()
+
+    def on_play_state(message):
+        nonlocal started
+        state = message.get("data")
+        if isinstance(state, str):
+            try:
+                state = json.loads(state)
+            except ValueError:
+                return
+        if not isinstance(state, dict):
+            return
+        if state.get("is_playing") is True and state.get("current_audio_unique_id") == audio_id:
+            started = True
+        if started and state.get("is_playing") is False and state.get("play_state") == "not_in_use":
+            finished.set()
+
+    pub_sub.subscribe(topic, on_play_state)
+    try:
+        response = await hub.play_by_uuid(audio_id)
+        code = response.get("data", {}).get("header", {}).get("status", {}).get("code")
+        if code not in (None, 0):
+            raise RuntimeError(f"Go2 rejected the AudioHub playback request (code {code}).")
+        try:
+            await asyncio.wait_for(finished.wait(), timeout=duration + 4)
+        except asyncio.TimeoutError:
+            raise RuntimeError("Go2の音声再生が完了したことを確認できませんでした。") from None
+    finally:
+        pub_sub.unsubscribe(topic)
+
+
+async def play_wav(robot, filename: Path, *, delete_after: bool = True, verify_completion: bool = False) -> None:
     """Upload a WAV, play it once, and optionally remove it from the robot.
 
     A copy on disk is retained for local playback and inspection. Uploading
     stores the audio temporarily on the robot; it is not a live audio stream.
+    With verify_completion, require the Go2 player to report start and finish.
     """
     filename = Path(filename).resolve()
     if not filename.is_file():
@@ -57,8 +94,11 @@ async def play_wav(robot, filename: Path, *, delete_after: bool = True) -> None:
             raise RuntimeError(f"Robot did not list uploaded audio: {filename.name}")
 
         print(f"Playing on Go2 speaker: {filename.name}")
-        await hub.play_by_uuid(audio_id)
-        await asyncio.sleep(duration + 1.5)
+        if verify_completion:
+            await _play_until_finished(robot, hub, audio_id, duration)
+        else:
+            await hub.play_by_uuid(audio_id)
+            await asyncio.sleep(duration + 1.5)
     finally:
         if delete_after and audio_id is not None:
             try:
