@@ -96,8 +96,10 @@ navigation/
 - 前方の通路に人がいれば`/navigation/hold`をtrueにし、`/navigation/guide_event`へ`MOVING_OBSTACLE`を出します。
   `go2_velocity_bridge.py`はholdの間Go2を停止させます（Nav2のgoalは残るので、再開時は続きから進みます）。
   人が`clear_time`秒いなくなればholdをfalseにして`PATH_CLEAR`を出します。
-- 距離が分かる人はLiDAR距離（前方`stop_distance`以内、左右`corridor_half_width`以内）で判定します。
-  未校正のときは画像中央付近の大きな枠で判定し、LiDARの前方距離が`stop_distance`より遠ければ採用しません。
+- 停止距離`stop_distance`（既定0.3 m）は機体の**前端**からの空きです。LiDARの距離はbase_link基準なので、
+  `front_offset`（base_linkから前端まで、既定0.35 m）を引いて比べます（LiDAR距離0.65 m以内で停止）。
+- 距離が分かる人はLiDAR距離（前端から`stop_distance`以内、左右`corridor_half_width`以内）で判定します。
+  未校正のときは画像中央付近の大きな枠で判定し、LiDARの前方距離から求めた前端の空きが`stop_distance`より大きければ採用しません。
 - 人以外（YOLOが知らない箱も含む）はNav2のcostmapが迂回します。turn_guideが推定した迂回の原因地点
   （`navigation_state.detour_obstacle`）に`static_announce_distance`以内まで近づき、近くに人がいなければ
   `STATIC_OBSTACLE`を1回出します。costmapから占有が消えた地点（人が去った等）は通知しません。

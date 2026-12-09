@@ -51,7 +51,18 @@ ros2 run go2_guide guide_voice check
 ```
 
 画面の日本語にはNoto CJKフォントを使います（ない場合は英語で表示：`sudo apt install fonts-noto-cjk`）。
-音声の文言は`go2_perception/announcer.py`の`PHRASES`です。変更したら`prepare`をやり直します。
+音声の文言は`go2_perception/announcer.py`の`PHRASES`です。変更したら`prepare`をやり直します（`run_guide.sh`はWAVの不足・文言の変更を見つけると、キーとffmpegがあれば自動で`prepare`します）。
+
+PCとGo2の時計がずれていると、走行前の確認で「LaserScanの時刻・座標系が不正です」と出て止まります（許容は-0.1〜+0.5秒）。Go2を接続した状態で合わせます：
+
+```bash
+bash scripts/sync_clock_to_go2.sh --check   # ずれを測るだけ
+bash scripts/sync_clock_to_go2.sh           # PCの時計をGo2に合わせる（sudo）
+```
+
+`run_guide.sh`は起動前にGo2（`GO2_ROBOT_IP`→`.env`の`UNITREE_ROBOT_IP`→`192.168.123.161`）へのpingと、音声を使う場合はWebRTC接続口（9991/8081）を確かめ、届かなければ対処法を表示して止まります。
+Parallels上ではUSB-LAN（r8152）が送信タイムアウト・USBリセットで固まることがあり、そのまま走らせると「障害物監視の入力・TFを確認してください: NO_DATA」や音声の`LocalSignalingPortError`で途中中止になります。
+Parallelsの「デバイス → USB と Bluetooth」でUSB-LANを接続し直してください（確認を飛ばす場合は`GO2_SKIP_LINK_CHECK=1`）。音声のWebRTC接続は一時的な失敗なら3回まで再試行します。
 
 ## 走行中の動作
 
@@ -59,16 +70,23 @@ ros2 run go2_guide guide_voice check
 |---|---|---|
 | 案内開始 | Nav2のgoalを送信 | 目的地への案内を開始します。 |
 | 進行方向が変わった（1秒続いたら） | ― | 直進します。／左に曲がります。／右に曲がります。／まもなく目的地に到着します。 |
-| 前方の通路に人 | 停止（Nav2のgoalは残す） | 前方に人がいるため、一時停止します。 |
+| 前方の通路に人（機体の前端から0.3 m以内）※`person_stop: true`の場合 | 停止（Nav2のgoalは残す） | 前方に人がいるため、一時停止します。 |
 | 人がいなくなった（1.5秒） | 再開 | 前方が空きました。案内を再開します。 |
-| 人以外の障害物が1.2 m以内 | 前進速度を半分に | 障害物が近いため、ゆっくり進みます。 |
+| カメラ・YOLOの検出が途切れた | 停止（5秒を超えたら中止） | 画面のみ：カメラの映像を確認しています |
+| 障害物（人を含む）が機体の前端から0.3 m以内（LiDAR） | 前進速度を半分に | 障害物が近いため、ゆっくり進みます。 |
 | Nav2が迂回 | 迂回経路を走行 | 前方に障害物があります。迂回します。 |
 | 到着 | 停止 | 目的地に到着しました。 |
 | 到着できない・中止 | 停止 | 目的地に到着できなかったため、案内を中止します。 |
 
+- 現在は実機テストのため`perception.yaml`の`obstacle_arbiter`で`person_stop: false`です。人でも停止せず、カメラ（YOLO）は動きに使いません（RVizの表示のみ。映像が途切れても止まりません）。減速はLiDARの前方距離、回避はNav2（`/scan`）だけで行います。`true`で人の前での停止に戻ります。
+- `--speed`は0.05〜1.2 m/s（既定0.23）。GO2は約0.2 m/s未満の前進指令では歩き出さない（実機で0.12〜0.14 m/sが30秒間ほぼ前進せず）ため、GO2移動変換は0.05〜0.2 m/sの前進指令を0.2 m/s（上限が0.2未満なら上限）に持ち上げます。0.5 m/sを超えると障害物の手前の減速・停止が間に合わない場合があります。
+- GO2移動変換は走行中、1秒ごとにNav2の指令・GO2へ送った速度・止めた理由をログ（`logs/go2_velocity_bridge.py_*.log`）に残します。
 - 人の判定はYOLO（person）、減速の判定はLiDARの前方距離と迂回地点です（`go2_perception/config/perception.yaml`の
   `obstacle_arbiter`：`slow_distance`、`slow_scale`など）。
-- カメラ・YOLOの停止判定、または音声プログラムが止まった場合は、安全のため走行を中止します。
+- カメラ・YOLOの検出が途切れたら、その場で停止して再開を待ちます（画面は「カメラの映像を確認しています」）。
+  5秒を超えて途切れた場合、または人の停止判定・音声プログラム自体が止まった場合は、安全のため走行を中止します。
+- カメラ映像はGStreamer側で640x360・10fpsに落としてから配信します（2コアのVMで検出が途切れないように。
+  `perception.yaml`の`gst_camera`：`output_width`・`output_height`、0で元の1280x720）。
 - 人の通過待ちの間は走行の制限時間を進めず、Nav2の進捗判定も30秒まで待ちます。
 
 ## 仕組み

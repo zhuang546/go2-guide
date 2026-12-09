@@ -283,7 +283,7 @@ def run_ros(args, ros_args, registry, one_request):
             # 案内の読み上げはこの1プロセスだけがGo2のWebRTCに接続する。
             children.start_command('guide_voice', [sys.executable, '-u', '-B', '-m', 'integration.guide_voice',
                                                    'run', '--sink', args.voice], cwd=REPO_ROOT)
-        deadline, last_reason = time.monotonic() + args.ready_timeout, None
+        deadline, last_reason, nav2_hint = time.monotonic() + args.ready_timeout, None, False
         print('現在地・地図・経路計画機能の準備を確認しています。', flush=True)
         while rclpy.ok():
             children.check()
@@ -303,6 +303,13 @@ def run_ros(args, ros_args, registry, one_request):
             if reason != last_reason:
                 print('準備待ち: ' + reason, flush=True)
                 last_reason = reason
+            if (lifecycle is not None and not node.lifecycle_ready and not nav2_hint
+                    and time.monotonic() > deadline - args.ready_timeout + 20.):
+                # bt_navigator等の起動失敗ではlifecycle managerが起動を中止し、待っても有効にならない。
+                nav2_hint = True
+                print('注意: Nav2が20秒以上有効になりません。起動に失敗している可能性があります。'
+                      'logs/start_nav2.py_*.log の「Failed to bring up」「ERROR」を確認し、'
+                      'Ctrl+Cで止めて起動し直してください。', flush=True)
             if time.monotonic() >= deadline:
                 raise RuntimeError('準備が完了しませんでした: ' + reason)
         print('実機移動モード' if args.live else '経路計画モード（実機は移動しません）', flush=True)

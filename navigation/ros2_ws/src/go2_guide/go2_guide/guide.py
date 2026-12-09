@@ -26,7 +26,9 @@ def parser():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("start", help="出発するマット番号（例 D10）。Go2の基準点をこのマットの中心に置いて止めておく")
     p.add_argument("goal", help="目的地のマット番号（例 F03）")
-    p.add_argument("--speed", type=float, help="前進速度の上限[m/s]。省略時は既定値（0.23）")
+    p.add_argument("--speed", type=float,
+                   help="前進速度の上限[m/s]（0.05〜1.2）。省略時は既定値（0.23）。GO2は0.2未満では歩き出さないため、"
+                        "前進指令は0.2（上限が0.2未満なら上限）まで持ち上げる")
     p.add_argument("--start-yaw", type=float, default=0.0,
                    help="出発時のGo2の向き[度]。0=図の右、90=図の上、180=図の左（既定0）")
     p.add_argument("--plan-only", action="store_true", help="経路計算・表示だけ行い、機体は動かさない")
@@ -113,6 +115,13 @@ def main(argv=None):
     mode = "経路計算のみ（機体は動きません）" if args.plan_only else "実機走行"
     print(f"Go2案内: {args.start}（向き{args.start_yaw:g}度）→ {args.goal}、前進上限 {speed:g} m/s、{mode}\n"
           f"  音声: {args.voice}、RViz: {'なし' if args.no_rviz else 'あり'}、カメラ: {args.camera}", flush=True)
+    import_paths(repo)
+    from motion_guard import MIN_WALK_MPS
+    if speed < MIN_WALK_MPS:
+        print(f"  注意: {speed:g} m/sはGO2が歩き出す速度（約{MIN_WALK_MPS:g} m/s）より遅く、前に進まない場合があります。", flush=True)
+    if speed > 0.5:
+        print(f"  注意: {speed:g} m/sは速く、障害物の手前の減速（前端から0.3 m）や停止が間に合わない場合があります。"
+              "広い場所で、リモコンですぐ止められる状態で走らせてください。", flush=True)
     if not args.plan_only:
         print("  Go2の基準点を出発マットの中心に置き、指定の向きで停止させてあること、"
               "通路の安全とリモコンで停止できる人を確認してください。", flush=True)

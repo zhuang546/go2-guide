@@ -13,5 +13,7 @@ bash scripts/run_guide.sh D10 F03 --speed 0.15   # 出発マットD10から目�
   環境変数`GO2_NETWORK_INTERFACE`でも指定でき、未設定なら192.168.123.xのアドレスを持つNICを自動で探します。
 - Go2の接続キーとOpenRouterのキーは`interaction/go2_voice/.env`に書きます（Gitに入りません）。
 - 同じ端末で続けて`ros2`コマンドを使う場合は`source scripts/env_go2.sh`。
+- 案内音声（WAV）が無い・文言が変わった場合、`run_guide.sh`がキーとffmpegがあれば自動で作成します。
+- 「LaserScanの時刻・座標系が不正です」で止まる場合はPCとGo2の時計のずれです。Go2を接続した状態で`bash scripts/sync_clock_to_go2.sh`を実行します（VMはMacのスリープ復帰後にずれやすい）。
 - 動作の詳細とオプション：[navigation/ros2_ws/src/go2_guide/README.md](navigation/ros2_ws/src/go2_guide/README.md)
 - プロジェクトの概要：[docs/PROJECT_OVERVIEW_jp.md](docs/PROJECT_OVERVIEW_jp.md)

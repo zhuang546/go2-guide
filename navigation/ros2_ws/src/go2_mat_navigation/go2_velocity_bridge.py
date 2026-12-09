@@ -6,7 +6,7 @@ import math
 import signal
 import time
 
-from motion_guard import MAX_LINEAR_MPS, allowed_velocity, checked_speed, scaled_velocity
+from motion_guard import MAX_LINEAR_MPS, allowed_velocity, checked_speed, scaled_velocity, walk_floor
 from sport_lease import SportLease
 
 
@@ -42,6 +42,8 @@ def main():
         def __init__(self):
             super().__init__('go2_nav_velocity_bridge')
             self.command = (0.,) * 6
+            self.last_trace = -math.inf
+            self.robot_state = None
             self.cmd_time = self.state_time = self.scan_time = self.active_time = -math.inf
             self.active = self.moving = False
             self.pub = self.create_publisher(Request, '/api/sport/request', 10) if args.live else None
@@ -69,6 +71,11 @@ def main():
         def on_state(self, msg):
             values = list(msg.position) + list(msg.imu_state.rpy)
             self.state_time = time.monotonic() if all(math.isfinite(v) for v in values) else -math.inf
+            # 診断用：GO2自身が報告する速度・モード（指令どおり動いているかをログで確かめる）。
+            # velocityは世界（odom）座標なので、機体の向き（yaw）で前進方向の速度に直す。
+            yaw = msg.imu_state.rpy[2]
+            forward = msg.velocity[0] * math.cos(yaw) + msg.velocity[1] * math.sin(yaw)
+            self.robot_state = (forward, msg.mode, msg.gait_type)
 
         def on_scan(self, msg):
             stamp = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
@@ -154,15 +161,40 @@ def main():
                 hold=self.holding() if args.hold_topic else None,
                 speed_scale=self.current_scale()), ensure_ascii=False)))
 
+        def trace(self, allowed, cmd, reason):
+            """走行中（goal実行中）は1秒ごとに、Nav2の指令・Go2へ送った速度・止めた理由をログに残す。"""
+            now = time.monotonic()
+            if not self.active or now - self.last_trace < 1.:
+                return
+            self.last_trace = now
+            if reason is not None:
+                why = reason
+            elif allowed is None:
+                why = '指令が古い・未対応の成分あり（cmd_vel/状態/スキャン/active）'
+            elif cmd is None:
+                why = 'hold（停止判定）'
+            else:
+                why = ''
+            sent = f'x={cmd[0]:.3f} z={cmd[1]:.3f}' if cmd is not None else '停止'
+            if self.robot_state is not None:
+                vx, mode, gait = self.robot_state
+                actual = f' | GO2報告 前進={vx:.3f} mode={mode} gait={gait} 状態の経過={now - self.state_time:.2f}s'
+            else:
+                actual = ' | GO2報告なし'
+            self.get_logger().info(f'nav2 x={self.command[0]:.3f} z={self.command[5]:.3f} → GO2 {sent}'
+                                   f' scale={self.current_scale():.2f}{actual} {why}'.rstrip())
+
         def tick(self):
             if self.lease is not None and self.readiness(check_lease=False) is None:
                 self.lease.tick()
-            cmd = allowed_velocity(time.monotonic(), self.command, self.cmd_time, self.state_time, self.scan_time,
-                                   self.active_time, self.active, max_linear=args.max_speed)
-            cmd = scaled_velocity(cmd, self.holding(), self.current_scale())
+            allowed = allowed_velocity(time.monotonic(), self.command, self.cmd_time, self.state_time, self.scan_time,
+                                       self.active_time, self.active, max_linear=args.max_speed)
+            cmd = walk_floor(scaled_velocity(allowed, self.holding(), self.current_scale()), args.max_speed)
             # Multiple cmd_vel sources require operator correction, not arbitration here.
-            if self.readiness() is not None:
+            reason = self.readiness()
+            if reason is not None:
                 cmd = None
+            self.trace(allowed, cmd, reason)
             if cmd is None or (abs(cmd[0]) < 1e-5 and abs(cmd[1]) < 1e-5):
                 self.stop()
             else:

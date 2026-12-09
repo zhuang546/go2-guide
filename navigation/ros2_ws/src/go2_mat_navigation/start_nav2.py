@@ -16,7 +16,10 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
     amcl.update(use_sim_time=False, base_frame_id='base_link', odom_frame_id='odom', global_frame_id='map',
                 scan_topic=scan_topic, update_min_d=.05, update_min_a=.05, set_initial_pose=False)
     navigator = params['bt_navigator']['ros__parameters']
-    navigator.update(use_sim_time=False, global_frame='map', robot_base_frame='base_link', odom_topic=odom_topic)
+    # 起動時にbt_navigatorがplanner等のactionを探す待ち時間[ms]。既定1000では2コアのVMで間に合わず、
+    # Nav2の起動全体が中止されて走行が始まらなかった（2026-12-09実機）。
+    navigator.update(use_sim_time=False, global_frame='map', robot_base_frame='base_link', odom_topic=odom_topic,
+                     wait_for_service_timeout=10000)
     controller = params['controller_server']['ros__parameters']
     controller.update(use_sim_time=False, controller_frequency=10.0, odom_topic=odom_topic,
                       min_x_velocity_threshold=.001, min_y_velocity_threshold=.001)
@@ -27,11 +30,13 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
     dwb = controller['FollowPath']
     dwb.update(min_vel_x=0.0, max_vel_x=max_linear, max_vel_y=0.0, min_vel_y=0.0, max_speed_xy=max_linear,
                max_vel_theta=MAX_YAW_RAD_S, acc_lim_x=.3, decel_lim_x=-.3, acc_lim_y=0.0, decel_lim_y=0.0,
-               acc_lim_theta=.5, decel_lim_theta=-.5, trans_stopped_velocity=.03, xy_goal_tolerance=goal_xy_tolerance)
+               acc_lim_theta=.5, decel_lim_theta=-.5, trans_stopped_velocity=.03, xy_goal_tolerance=goal_xy_tolerance,
+               # map→odomはGO2のオドメトリ時刻で出るので、PCとの時計差・遅延（実機で約0.3秒）を許容する。
+               transform_tolerance=.5)
     for key in ('local_costmap', 'global_costmap'):
         costmap = params[key][key]['ros__parameters']
         costmap.update(use_sim_time=False, robot_base_frame='base_link', robot_radius=radius,
-                       resolution=resolution, track_unknown_space=True)
+                       resolution=resolution, track_unknown_space=True, transform_tolerance=.5)
         costmap.pop('footprint', None)
         if 'inflation_layer' in costmap:
             costmap['inflation_layer'].update(inflation_radius=max(radius + .2, .55), cost_scaling_factor=3.0)
