@@ -46,7 +46,7 @@ class ClockOffset:
 def make_node(cloud_topic, odom_topic, out_cloud=RESTAMPED_CLOUD, out_odom=RESTAMPED_ODOM):
     from nav_msgs.msg import Odometry
     from rclpy.node import Node
-    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.qos import QoSProfile, qos_profile_sensor_data
     from rclpy.time import Time
     from sensor_msgs.msg import PointCloud2
 
@@ -55,8 +55,12 @@ def make_node(cloud_topic, odom_topic, out_cloud=RESTAMPED_CLOUD, out_odom=RESTA
             super().__init__('go2_restamp')
             self.clock_offset = ClockOffset()
             self.logged = None
-            for message_type, source, target in ((PointCloud2, cloud_topic, out_cloud), (Odometry, odom_topic, out_odom)):
-                publisher = self.create_publisher(message_type, target, qos_profile_sensor_data)
+            # Nav2のcontroller_serverはodomをreliableで購読する（best effortの配信は届かない）。
+            # reliableの配信はbest effortの購読者にも届くので、odomはreliable、点群は従来どおりsensor data。
+            outputs = ((PointCloud2, cloud_topic, out_cloud, qos_profile_sensor_data),
+                       (Odometry, odom_topic, out_odom, QoSProfile(depth=10)))
+            for message_type, source, target, qos in outputs:
+                publisher = self.create_publisher(message_type, target, qos)
                 self.create_subscription(message_type, source,
                                          lambda msg, pub=publisher: self.relay(msg, pub), qos_profile_sensor_data)
             self.create_timer(10.0, self.report)

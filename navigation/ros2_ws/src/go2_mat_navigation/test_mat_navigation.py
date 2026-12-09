@@ -270,6 +270,18 @@ class RestampNodeTest(unittest.TestCase):
                     publisher.publish(msg)
                 executor.spin_once(timeout_sec=.02)
             self.assertEqual(len(received), 2)
+            # Nav2のcontroller_server（reliableで購読）にもodomが届くこと。
+            from rclpy.qos import QoSProfile
+            reliable = []
+            peer.create_subscription(Odometry, '/test_go2/odom_pc', reliable.append, QoSProfile(depth=10))
+            for _ in range(200):
+                if reliable:
+                    break
+                msg = Odometry()
+                msg.header.stamp = peer.get_clock().now().to_msg()
+                publishers[1][0].publish(msg)
+                executor.spin_once(timeout_sec=.02)
+            self.assertTrue(reliable)
             now = peer.get_clock().now().nanoseconds / 1e9
             for msg in received.values():
                 age = now - Time.from_msg(msg.header.stamp).nanoseconds / 1e9

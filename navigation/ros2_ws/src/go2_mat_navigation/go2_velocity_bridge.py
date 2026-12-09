@@ -76,7 +76,8 @@ def main():
             self.state_time = time.monotonic() if all(math.isfinite(v) for v in values) else -math.inf
             # 診断用：GO2の位置・向きの変化から実際の移動・旋回の速さを求める（指令どおり動いたかの確認）。
             # velocity欄は座標系の解釈を誤りやすい（2026-12-09の前進=-0.22は誤り）ので使わない。
-            if self.state_time > -math.inf:
+            # 状態は高頻度で届くので、0.05秒ごとに間引いて直近約2秒分を保つ。
+            if self.state_time > -math.inf and (not self.poses or self.state_time - self.poses[-1][0] >= .05):
                 self.poses.append((self.state_time, msg.position[0], msg.position[1], msg.imu_state.rpy[2]))
             self.robot_state = (msg.mode, msg.gait_type)
 
