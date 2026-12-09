@@ -1,4 +1,4 @@
-"""Run the Go2 destination dialogue with a browser microphone or typed input."""
+"""Run the destination dialogue with PC audio, Go2 audio, or typed input."""
 
 import argparse
 import asyncio
@@ -8,6 +8,7 @@ from .dialogue import PROMPT_PATH, TOOLS, Destination, Dialogue, State, system_m
 from .openrouter import OpenRouterClient
 
 
+DEFAULT_GO2_VOLUME = 50
 DESTINATIONS = (
     Destination("A", "地点A", ("A地点", "エー", "エー地点", "エーの地点", "地点艾", "地点爱"), x=1.0, y=0.0, yaw=0.0),
     Destination("B", "地点B", ("B地点", "ビー", "ビー地点", "ビーの地点", "BE", "地点比", "地点笔"), x=2.0, y=0.0, yaw=0.0),
@@ -45,12 +46,22 @@ async def run_text(client):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--go2", action="store_true", help="use the Go2 microphone and speaker over WebRTC")
     mode.add_argument("--text", action="store_true", help="use terminal input instead of audio")
     mode.add_argument("--show-prompt", action="store_true", help="print the initial system message and tool schemas")
+    parser.add_argument(
+        "--go2-volume", type=int, metavar="PERCENT",
+        help=f"Go2 demo playback level from 0 to 100 (default: {DEFAULT_GO2_VOLUME})",
+    )
     parser.add_argument("--port", type=int, default=8765, help="loopback port for the browser demo")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    if args.go2_volume is not None:
+        if not args.go2:
+            parser.error("--go2-volume requires --go2")
+        if not 0 <= args.go2_volume <= 100:
+            parser.error("--go2-volume must be between 0 and 100")
 
     try:
         if args.show_prompt:
@@ -63,7 +74,15 @@ def main():
         else:
             from .browser import serve
 
-            serve(args.port, DESTINATIONS, client)
+            if args.go2:
+                from .go2_audio import open_go2_audio
+
+                volume = DEFAULT_GO2_VOLUME if args.go2_volume is None else args.go2_volume
+                serve(args.port, DESTINATIONS, client, audio_context=open_go2_audio(volume=volume))
+            else:
+                serve(args.port, DESTINATIONS, client)
+    except ImportError as error:
+        parser.exit(1, f"{error}\nInstall the Go2 dependencies from interaction/go2_voice/requirements.txt.\n")
     except (OSError, RuntimeError, UnicodeError) as error:
         parser.exit(1, f"{error}\n")
     except KeyboardInterrupt:

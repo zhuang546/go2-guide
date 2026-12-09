@@ -1,5 +1,19 @@
 # Go2 语音交互演示
 
+## Go2 实机模式
+
+在连接 Go2 的电脑上安装 [Go2 音频依赖](../go2_voice/README.md#setup-on-the-central-ubuntu-pc)，并在 `interaction/go2_voice/.env` 中配置控制器 IP 和设备 AES 密钥。OpenRouter 配置使用 `interaction/LLM/.env`。退出正在连接机器人的 Unitree App 或其他 WebRTC 客户端后，从仓库根目录运行：
+
+```bash
+python -m interaction.LLM.demo --go2
+```
+
+实机播报默认使用原始音频振幅的 50%。可以用 `--go2-volume` 调整，例如 `python -m interaction.LLM.demo --go2 --go2-volume 30`。取值为 0–100，0 静音，100 使用原始振幅。
+
+打开 `http://127.0.0.1:8765`，点击「開始」。听到 Go2 的开场白后点击「録音開始」，等页面显示录音中，再对着 Go2 说「Bに行きたいです」，然后点击「録音終了」。等 Go2 复述完毕，用相同步骤录下「はい、お願いします」。页面应该显示地点 B，Go2 会播放模拟引导。录音每轮最多 12 秒，发给 OpenRouter 转写。目的地只交给模拟导航，Go2 不会移动。
+
+## PC 模式
+
 从仓库根目录运行。已有的 `interaction/LLM/.env` 提供 `OPENROUTER_API_KEY` 和 `OPENROUTER_MODEL`，使用当前项目的 Python 3 即可。
 
 ```bash
@@ -13,7 +27,7 @@ python3 -m interaction.LLM.demo
 
 可以试试在确认 A 时说「AじゃなくてBにしてください」。页面会重新询问是否去 B。说「いいえ」可取消当前候选。完成一次后可以重新开始。终端按 Ctrl+C 结束演示。
 
-演示使用电脑麦克风和扬声器。浏览器支持时，录音会启用回声消除和降噪，并裁掉首尾多余静音，再交给 OpenRouter 转写。默认转写模型是 `openai/gpt-4o-mini-transcribe`，可通过 `.env` 里的 `OPENROUTER_STT_MODEL` 改用其他模型。转写默认自动识别语言，可用 `OPENROUTER_STT_LANGUAGE=ja` 指定日语。页面显示原始转写，送给对话模型前会去掉明显的片头致谢。A/B 坐标是演示数据，提交由模拟导航接收。
+PC 模式使用电脑麦克风和扬声器。浏览器支持时，录音会启用回声消除和降噪，并裁掉首尾多余静音。两种模式都使用 OpenRouter 转写，默认模型是 `openai/gpt-4o-mini-transcribe`，可通过 `.env` 里的 `OPENROUTER_STT_MODEL` 改用其他模型。转写默认自动识别语言，可用 `OPENROUTER_STT_LANGUAGE=ja` 指定日语。页面显示原始转写，送给对话模型前会去掉明显的片头致谢。A/B 坐标是演示数据，提交由模拟导航接收。
 
 开场默认使用日语。说中文或英语后，对话、确认和途中提示会切换到相应语言。只说地点编号等无法判断语言时，沿用上一轮。Kokoro 的日语、中文和英语音色分别由 `TTS_VOICE_JA`、`TTS_VOICE_ZH` 和 `TTS_VOICE_EN` 配置。
 

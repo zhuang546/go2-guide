@@ -198,6 +198,61 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_spoken_text("地点A和地点B。", "zh"), "地点艾和地点比。")
         self.assertEqual(_spoken_text("Location A and location B.", "en"), "Location A and location B.")
 
+    async def test_go2_recording_and_confirmation_wait_for_robot_playback(self):
+        class Go2Audio:
+            def __init__(self):
+                self.utterances = iter(("Bに行きたい", "はい、お願いします。"))
+                self.playback_finished = asyncio.Event()
+
+            async def record(self, stop, on_started):
+                on_started()
+                await stop.wait()
+                return next(self.utterances).encode()
+
+            async def play(self, audio):
+                await self.playback_finished.wait()
+                self.playback_finished.clear()
+
+        client = ScriptedClient(propose("B"), answer("わかりました。"), confirm)
+        audio = Go2Audio()
+        session = DemoSession(DESTINATIONS, client, go2_audio=audio)
+        await session.start()
+        opening, _ = await self.wait_for_speech(session)
+        self.assertNotIn("audio", opening)
+        with self.assertRaises(RequestError):
+            await session.start_recording()
+        audio.playback_finished.set()
+        await asyncio.wait_for(session.operation, 1)
+        await session.get_events()
+
+        await session.start_recording()
+        await asyncio.sleep(0)
+        events = await session.get_events()
+        self.assertEqual([event["state"] for event in events], ["opening_mic", "recording"])
+        with self.assertRaises(RequestError):
+            await session.start_recording()
+        await session.stop_recording()
+        proposal, events = await self.wait_for_speech(session)
+        self.assertEqual(proposal["text"], "地点Bへご案内してもよろしいですか？")
+        self.assertIn({"type": "transcript", "text": "Bに行きたい"}, events)
+        with self.assertRaises(RequestError):
+            await session.start_recording()
+        with self.assertRaises(RequestError):
+            await session.turn("はい".encode(), "audio/wav")
+        audio.playback_finished.set()
+        await asyncio.wait_for(session.operation, 1)
+        self.assertEqual(session.dialogue.state, State.CONFIRM)
+        await session.get_events()
+
+        with patch("interaction.LLM.browser.GUIDANCE_CUES", ()):
+            await session.start_recording()
+            await session.stop_recording()
+            _, events = await self.wait_for_speech(session)
+            self.assertEqual([event["destination"]["id"] for event in events if event["type"] == "destination"], ["B"])
+            audio.playback_finished.set()
+            await asyncio.wait_for(session.operation, 1)
+        self.assertEqual(session.dialogue.state, State.COMPLETE)
+
     async def test_speech_and_guidance_follow_the_latest_language(self):
         client = ScriptedClient(answer("你好，我是Go2。"), propose("Location B"), answer("Location B."), confirm)
         session = DemoSession(DESTINATIONS, client)
