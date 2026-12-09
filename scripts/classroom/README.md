@@ -59,6 +59,9 @@ ping -c 3 192.168.123.161      # Go2가 응답하면 OK
 - 재부팅이나 케이블을 다시 꽂은 뒤에도 자동으로 적용됩니다.
 - 인터넷 경로는 이 NIC로 보내지 않으므로 Wi-Fi 인터넷은 그대로 쓸 수 있습니다.
 - `ip -br addr`에서 NIC 오른쪽에 `fe80::…`만 보이는 것은 IPv4가 없는 상태입니다. 이 상태로는 Go2와 통신할 수 없습니다.
+- **NIC 이름을 잘못 적었을 때의 보호:**
+  - Wi-Fi 어댑터면 바로 중지합니다.
+  - 지금 인터넷에 쓰이는 NIC(머신 본체의 유선 랜 등)면 경고하고, `YES`를 직접 입력해야 진행합니다. 바꾸면 그 NIC의 인터넷이 끊기기 때문입니다. `--yes`로 실행하면 이 경우 진행하지 않습니다.
 - 되돌리려면 `sudo nmcli connection delete go2-lan`을 실행합니다.
 
 ### 3) 이미지 만들기 (10~20분, 인터넷 필요)
@@ -70,14 +73,30 @@ bash scripts/classroom/3_build_image.sh
 
 ### 4) 실행 (매번)
 ```bash
-bash scripts/classroom/4_run_guide.sh G07 G03 --plan-only   # 경로 계산과 RViz만 (기체는 움직이지 않음)
+bash scripts/classroom/4_run_guide.sh G07 G03 --dry-run     # Go2 없이: 빌드하고 실행할 명령만 표시
+bash scripts/classroom/4_run_guide.sh G07 G03 --plan-only   # Go2 연결 필요: 경로 계산과 RViz만 (기체는 움직이지 않음)
 bash scripts/classroom/4_run_guide.sh G07 G03 --speed 0.3   # 실제 주행 (리모컨으로 멈출 사람 배치)
 ```
-옵션은 `scripts/run_guide.sh`와 같습니다(`--help`). 종료는 Ctrl+C입니다. 실행하면 다음을 자동으로 합니다.
-1. NIC에 192.168.123.x 주소가 있는지 확인합니다. 없으면 2번을 하라고 안내합니다.
-2. `xhost +local:`로 RViz 창 표시를 허용합니다.
-3. 레포 폴더를 컨테이너의 `/workspace`로 연결하고, 컨테이너 안에서 `scripts/run_guide.sh`를 실행합니다.
-4. 필요한 패키지를 빌드하고, Go2에 ping과 음성 접속구를 확인하고, 음성 WAV가 없으면 만든 뒤 출발합니다.
+- **`--plan-only`도 Go2가 연결되어 있어야 합니다.** 기체는 움직이지 않지만, Go2의 LiDAR와 위치 정보로 경로를 계산하고 실행 전에 Go2에 ping을 보냅니다.
+- **Go2 없이 확인할 수 있는 것:**
+  - `--dry-run`: 컨테이너가 뜨는지, 패키지가 빌드되는지, 실행 명령이 올바른지 확인합니다. LAN 어댑터가 없어도 됩니다.
+  - `shell.sh`에서 테스트 실행(아래 "그 밖에" 참고).
+
+옵션은 `scripts/run_guide.sh`와 같습니다(`--help`). 실행하면 다음을 자동으로 합니다.
+1. NIC에 192.168.123.x 주소가 있는지 확인합니다. 없으면 2번을 하라고 안내합니다(`--dry-run`, `--help`일 때는 확인하지 않음).
+2. 이전 실행의 컨테이너 `go2-guide`가 남아 있는지 확인합니다(아래 "끝내는 방법" 참고).
+3. `xhost +local:`로 RViz 창 표시를 허용합니다.
+4. 레포 폴더를 컨테이너의 `/workspace`로 연결하고, 컨테이너 안에서 `scripts/run_guide.sh`를 실행합니다.
+5. 필요한 패키지를 빌드하고, Go2에 ping과 음성 접속구를 확인하고, 음성 WAV가 없으면 만든 뒤 출발합니다.
+
+#### 끝내는 방법
+- **Ctrl+C로 끝내 주세요.** 안내 프로그램이 로봇을 멈추고 Go2 설정을 되돌린 뒤 컨테이너가 지워집니다.
+- **실수로 터미널 창을 닫았을 때:** 스크립트가 컨테이너에 Ctrl+C와 같은 신호를 보내 같은 방식으로 끝냅니다. 15초 안에 끝나지 않으면 강제로 멈춥니다. 그래도 **로봇은 리모컨으로 먼저 멈춰 주세요.**
+- **다음 실행 때 「컨테이너 go2-guide가 아직 실행 중」이 나오면:** 이전 실행이 아직 살아 있는 것입니다. 로봇을 리모컨으로 멈추고 다음을 실행한 뒤 다시 시작합니다.
+  ```bash
+  docker kill --signal INT go2-guide   # 정상 종료 (로봇 정지, 설정 복원)
+  docker rm -f go2-guide               # 15초쯤 지나도 남아 있으면
+  ```
 
 빌드 결과는 `navigation/.docker_colcon/`에 생깁니다. 파일은 내 계정 소유입니다.
 
@@ -89,7 +108,11 @@ bash scripts/classroom/4_run_guide.sh G07 G03 --speed 0.3   # 실제 주행 (리
   (cd navigation/ros2_ws/src/go2_perception && python -m pytest -q test)
   (cd navigation/ros2_ws/src/go2_mat_navigation && python -m pytest -q test_mat_navigation.py)
   ```
-- **RViz 창이 안 뜨거나 화면이 깨질 때:** `GO2_SOFTWARE_GL=1 bash scripts/classroom/4_run_guide.sh ...`로 그래픽 카드 대신 CPU로 그립니다.
+- **RViz 그리기 방식(그래픽 카드 / CPU)은 자동으로 정합니다.**
+  - NVIDIA 독점 드라이버가 설치된 머신이면 CPU로 그립니다. 컨테이너 안에서는 NVIDIA 그래픽 가속을 쓸 수 없기 때문입니다. 이때 실행 시 「NVIDIA 드라이버가 있어 RViz를 CPU로 그립니다」가 표시됩니다.
+  - 그 밖의 머신(Intel·AMD 내장 그래픽 등)은 그래픽 카드로 그립니다.
+  - 어느 쪽인지 직접 확인하려면: `lspci | grep -iE 'vga|3d'` (그래픽 카드 이름), `nvidia-smi` (NVIDIA 드라이버가 있으면 표가 나옴).
+  - **RViz 창이 안 뜨거나 화면이 깨지면** `GO2_SOFTWARE_GL=1 bash scripts/classroom/4_run_guide.sh ...`로 CPU 그리기를 강제합니다. 반대로 그래픽 카드를 강제하려면 `GO2_SOFTWARE_GL=0`입니다.
 - **SSH로 접속한 터미널에서는 RViz 창이 뜨지 않습니다.** 머신 화면에서 연 터미널에서 실행합니다.
 - **IP를 바꾸고 싶을 때:** `GO2_PC_IP=192.168.123.50 bash scripts/classroom/2_setup_nic.sh`
 - **PC와 Go2의 시계는 맞추지 않아도 됩니다.** `go2_restamp.py`가 Go2의 시각을 PC 시계로 고칩니다.

@@ -50,10 +50,12 @@ RUN git clone https://github.com/unitreerobotics/unitree_ros2 /opt/unitree_ros2 
  && rm -rf /opt/unitree_ros2/cyclonedds_ws/build /opt/unitree_ros2/cyclonedds_ws/log
 
 # Python 가상환경（맥북과 같은 uv 0.13.8、같은 패키지 버전）
+# 컨테이너는 일반 사용자로 실행되어 /opt/go2venv에 __pycache__를 쓸 수 없으므로、
+# 빌드할 때 미리 .pyc로 컴파일해 둔다（--compile-bytecode。없으면 실행할 때마다 다시 컴파일해서 시작이 느림）。
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /usr/local/bin/uv
 COPY requirements.lock /opt/go2/requirements.lock
 RUN uv venv --python /usr/bin/python3 --system-site-packages /opt/go2venv \
- && uv pip install --python /opt/go2venv/bin/python --no-deps --no-cache \
+ && uv pip install --python /opt/go2venv/bin/python --no-deps --no-cache --compile-bytecode \
         --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cpu \
         -r /opt/go2/requirements.lock \
  && bash -c 'source /opt/ros/humble/setup.bash && /opt/go2venv/bin/python -c \
