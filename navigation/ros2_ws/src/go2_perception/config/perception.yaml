@@ -19,6 +19,14 @@
     announce_distance: 2.0   # これより近い物体だけを通知する
     front_angle_deg: 35.0    # 正面から左右この角度以内の物体だけを通知する
     cooldown: 10.0           # 同じラベルを再通知するまでの秒数
+    # カメラとLiDARの融合（校正YAMLとカメラのTFがあるときだけ動く）。
+    fusion_box_width: 0.6        # 枠の中央の横この割合に投影された点だけを使う（端は背景が多い）
+    fusion_box_height: 0.8       # 縦の割合
+    fusion_min_points: 3         # この数以上の点がある最も近い群を物体とみなす
+    fusion_cluster_gap: 0.3      # 距離がこれ以上離れたら別の群（人と後ろの壁を分ける）[m]
+    fusion_sync_tolerance: 0.15  # 画像の時刻とこれ以内の点群だけを使う[s]
+    image_latency: 0.0           # 画像の受信から撮影までの遅れ[s]。実機で調整
+    draw_lidar_points: true      # 校正の確認用に、投影したLiDAR点を検出画像へ描く（近いほど赤）
 
 /**/turn_guide:
   ros__parameters:
@@ -43,6 +51,7 @@
 /**/obstacle_arbiter:
   ros__parameters:
     dynamic_labels: ["person"]
+    person_distance_frames: 3      # カメラとLiDARで求めた人の距離を、直近この回数の中央値で使う
     person_stop: false             # false: 人でも停止せず、カメラ（YOLO）は動きに使わない（表示のみ）。減速はLiDAR、
                                    # 回避はNav2（/scan）だけで行う（実機テスト用、2026-12-09）。
                                    # true: 前端からstop_distance以内の人で停止し「前方に人がいるため、一時停止します」

@@ -19,7 +19,8 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Bool, Float32, String
 
-from go2_perception.obstacle_policy import GuardConfig, ObstaclePolicy, assess
+from go2_perception.fusion import DistanceFilter
+from go2_perception.obstacle_policy import GuardConfig, ObstaclePolicy, assess, person_ahead_distance
 
 INPUTS = ("detections", "proximity", "navigation_state")
 
@@ -38,6 +39,8 @@ class ObstacleArbiter(Node):
         self._detection_timeout = p("detection_timeout", 1.0)
         self._input_timeout = p("input_timeout", 1.0)
         self._policy = ObstaclePolicy(self._config)
+        # カメラとLiDARを融合した人の距離は、直近3フレームの中央値で外れ値を除いてから使う。
+        self._person_filter = DistanceFilter(p("person_distance_frames", 3))
         self._data = {name: None for name in INPUTS}
         self._received = {name: float("-inf") for name in INPUTS}
         self._event_pub = self.create_publisher(String, "guide_event", 10)
@@ -69,13 +72,16 @@ class ObstacleArbiter(Node):
         front = None
         if proximity is not None and proximity.get("status") == "OK":
             front = ((proximity.get("sectors") or {}).get("front") or {}).get("distance_m")
+        person_distance = None
         if detections is None:
             # 映像が途切れても、停止中なら停止を保つ（人がまだいるかもしれない）。
             status = "NO_DATA" if self._received["detections"] == float("-inf") else "CAMERA_STALE"
             blocking, nearby = self._policy.blocked, False
         else:
             status = "OK"
-            blocking, nearby = assess(detections, self._labels, front, self._config)
+            person_distance = self._person_filter.update(
+                person_ahead_distance(detections, self._labels, self._config))
+            blocking, nearby = assess(detections, self._labels, front, self._config, person_distance)
         executing = navigation is not None and navigation.get("navigation") == "EXECUTING"
         obstacle = navigation.get("detour_obstacle") if navigation is not None else None
         detour = None
@@ -94,7 +100,7 @@ class ObstacleArbiter(Node):
             "status": status, "hold": hold, "person_hold": self._policy.blocked, "camera_hold": camera_hold,
             "person_stop": self._config.person_stop, "slow": self._policy.slow,
             "speed_scale": self._policy.speed_scale, "person_blocking": blocking,
-            "person_near": nearby, "lidar_front_m": front, "navigation_executing": executing,
+            "person_near": nearby, "person_distance_m": person_distance, "lidar_front_m": front, "navigation_executing": executing,
             "detour_obstacle": obstacle if isinstance(obstacle, dict) else None,
         })))
 

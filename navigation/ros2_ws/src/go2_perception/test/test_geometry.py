@@ -6,7 +6,8 @@ import unittest
 import numpy as np
 
 from go2_perception.geometry import (
-    crop_obstacles, locate_box, pixel_bearing, quaternion_matrix, transform_points,
+    crop_obstacles, locate_box, measure_box, nearest_cluster, pixel_bearing, quaternion_matrix,
+    transform_points,
 )
 
 # optical frame（x右・y下・z前）からロボット座標系（x前・y左・z上）への回転。
@@ -64,6 +65,42 @@ class GeometryTest(unittest.TestCase):
         self.assertEqual(locate_box(box, K, OPTICAL_TO_BASE,
                                     np.array([[0.0, 2.0, 0.0]])), (None, None))
 
+
+class FusionGeometryTest(unittest.TestCase):
+    """枠内のLiDAR点から人の距離を求める（背景・雑音に引っ張られない）。"""
+
+    BOX = (220.0, 100.0, 420.0, 380.0)
+
+    def test_person_in_front_of_wall_uses_near_cluster_median(self):
+        # 人（約2 m）の点4つと、後ろの壁（約5 m）の点4つが同じ枠に入る。平均なら約3.5 mになる。
+        person = [[1.98, 0.0, 0.0], [2.01, 0.02, 0.1], [2.03, -0.02, 0.2], [2.05, 0.0, 0.3]]
+        wall = [[4.89, 0.0, 0.0], [4.95, 0.0, 0.1], [5.02, 0.0, 0.2], [5.04, 0.0, 0.3]]
+        distance, bearing, count = measure_box(self.BOX, K, OPTICAL_TO_BASE, np.array(person + wall),
+                                               min_points=3)
+        self.assertAlmostEqual(distance, np.median([hypot(x, y) for x, y, _ in person]), places=6)
+        self.assertEqual(count, 4)
+        self.assertAlmostEqual(bearing, 0.0, places=2)
+
+    def test_single_noise_point_is_ignored(self):
+        points = np.array([[0.6, 0.0, 0.0], [2.0, 0.0, 0.0], [2.02, 0.0, 0.1], [2.04, 0.0, 0.2]])
+        distance, _, count = measure_box(self.BOX, K, OPTICAL_TO_BASE, points, min_points=3)
+        self.assertAlmostEqual(distance, 2.02)
+        self.assertEqual(count, 3)
+
+    def test_too_few_points_gives_no_distance(self):
+        points = np.array([[2.0, 0.0, 0.0], [2.02, 0.0, 0.1]])
+        self.assertEqual(measure_box(self.BOX, K, OPTICAL_TO_BASE, points, min_points=3), (None, None, 0))
+
+    def test_box_edges_are_excluded_by_shrink(self):
+        # 枠の右端付近（u≈415）にだけ点がある：枠の中央60%に限ると使わない。
+        edge = np.array([[2.0, -0.38, 0.0], [2.0, -0.38, 0.1], [2.0, -0.38, 0.2]])
+        self.assertIsNotNone(measure_box(self.BOX, K, OPTICAL_TO_BASE, edge)[0])
+        self.assertIsNone(measure_box(self.BOX, K, OPTICAL_TO_BASE, edge, shrink=(0.6, 0.8))[0])
+
+    def test_nearest_cluster_splits_on_gap(self):
+        order = nearest_cluster([5.0, 2.0, 2.1, 0.5, 5.1, 2.2], gap=0.3, min_points=2)
+        self.assertEqual(sorted(order.tolist()), [1, 2, 5])
+        self.assertEqual(len(nearest_cluster([], 0.3, 1)), 0)
 
 if __name__ == "__main__":
     unittest.main()

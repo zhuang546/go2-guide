@@ -55,27 +55,65 @@ def pixel_bearing(u, v, k, rotation):
     return atan2(ray[1], ray[0])
 
 
-def locate_box(box, k, rotation, points, translation=(0.0, 0.0, 0.0)):
-    """点群を歪み補正済み画像へ投影し、枠内の最近点の水平距離・方位を返す。
+def project_points(points, k, rotation, translation=(0.0, 0.0, 0.0)):
+    """ロボット座標系の点を画像へ投影する。(N, 2)の画素座標を返し、カメラの後ろの点はNaN。
 
-    boxは(x1, y1, x2, y2)画素、pointsはcrop_obstacles済みのロボット座標系の点。
-    点がない、または内部パラメータが未校正（fx/fy <= 0）なら(None, None)。
-    rotation/translationはoptical frame→base_frameの外部パラメーター。
-    前後関係が重なる物体の分離・追跡は行わない。
+    rotation/translationはoptical frame→base_frameの外部パラメーター。kは行優先の9要素。
     """
-    if points is None or len(points) == 0 or k[0] <= 0.0 or k[4] <= 0.0:
-        return None, None
-    x1, y1, x2, y2 = box
-    camera = (np.asarray(points) - np.asarray(translation)) @ np.asarray(rotation)
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    camera = (points - np.asarray(translation)) @ np.asarray(rotation)
     front = camera[:, 2] > 0.0
     uv = np.full((len(camera), 2), np.nan)
     uv[front, 0] = k[0] * camera[front, 0] / camera[front, 2] + k[2]
     uv[front, 1] = k[4] * camera[front, 1] / camera[front, 2] + k[5]
-    inside = (front & (uv[:, 0] >= x1) & (uv[:, 0] <= x2)
-              & (uv[:, 1] >= y1) & (uv[:, 1] <= y2))
+    return uv
+
+
+def nearest_cluster(distances, gap, min_points):
+    """距離を昇順に並べ、gapより離れたところで群に分け、min_points以上ある最も近い群の添字を返す。
+
+    枠の中には人の後ろの壁なども写るので、最近点（雑音に弱い）や平均（背景に引っ張られる）ではなく、
+    手前の群だけを使う。該当する群がなければ空の配列。
+    """
+    distances = np.asarray(distances, dtype=float)
+    order = np.argsort(distances)
+    if len(order) == 0:
+        return order
+    breaks = np.flatnonzero(np.diff(distances[order]) > gap) + 1
+    for group in np.split(order, breaks):
+        if len(group) >= min_points:
+            return group
+    return order[:0]
+
+
+def measure_box(box, k, rotation, points, translation=(0.0, 0.0, 0.0),
+                shrink=(1.0, 1.0), min_points=1, gap=0.3):
+    """枠内に投影された点から物体の水平距離・方位・使った点の数を返す。求まらなければ(None, None, 0)。
+
+    boxは(x1, y1, x2, y2)画素、pointsはcrop_obstacles済みのロボット座標系の点。
+    shrinkは枠の中央だけを使う割合（横, 縦）。人の枠の端は背景が多いため。
+    枠内の点を距離で群に分け（nearest_cluster）、min_points以上ある最も近い群の距離・方位の中央値を使う。
+    """
+    if points is None or len(points) == 0 or k[0] <= 0.0 or k[4] <= 0.0:
+        return None, None, 0
+    x1, y1, x2, y2 = box
+    cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+    half_w, half_h = (x2 - x1) * shrink[0] / 2.0, (y2 - y1) * shrink[1] / 2.0
+    uv = project_points(points, k, rotation, translation)
+    with np.errstate(invalid="ignore"):
+        inside = ((np.abs(uv[:, 0] - cx) <= half_w) & (np.abs(uv[:, 1] - cy) <= half_h))
     if not inside.any():
-        return None, None
-    candidates = np.asarray(points)[inside]
+        return None, None, 0
+    candidates = np.asarray(points, dtype=float)[inside]
     distances = np.hypot(candidates[:, 0], candidates[:, 1])
-    nearest = candidates[int(np.argmin(distances))]
-    return float(distances.min()), atan2(nearest[1], nearest[0])
+    group = nearest_cluster(distances, gap, min_points)
+    if len(group) == 0:
+        return None, None, 0
+    bearings = np.arctan2(candidates[group, 1], candidates[group, 0])
+    return float(np.median(distances[group])), float(np.median(bearings)), int(len(group))
+
+
+def locate_box(box, k, rotation, points, translation=(0.0, 0.0, 0.0), **options):
+    """measure_boxの(距離, 方位)だけを返す。"""
+    distance, bearing, _ = measure_box(box, k, rotation, points, translation, **options)
+    return distance, bearing

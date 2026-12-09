@@ -79,8 +79,14 @@ navigation/
    全物体を`detections`（JSON）に、枠と英語ラベルを描いた画像を`detection_image`に配信します。
 2. 校正（CameraInfoのK、または`calibration_file`）・カメラ/LiDARのTF・受信から`cloud_timeout`秒以内の
    `cloud`が揃ったときだけ、点群を`base_link`へ変換して床・高すぎる点・遠方・自分の体を除き、
-   画像へ投影して検出枠の内側にある最近点の水平距離と方位を各物体に加えます。
-   点群の新しさはGo2のheader時刻ではなく受信時刻で判定します（Go2のheaderはPCより先に進んでいるため）。
+   画像へ投影して各物体に距離と方位を加えます。距離の求め方（カメラとLiDARの融合）：
+   - 枠の端は背景が多いので、枠の中央（横`fusion_box_width`、縦`fusion_box_height`の割合）に入る点だけを使う。
+   - 点を距離で群に分け（`fusion_cluster_gap`以上離れたら別の群。人と後ろの壁を分ける）、
+     `fusion_min_points`以上ある最も近い群の距離・方位の**中央値**を使う（最近点1つや平均は雑音・背景に弱い）。
+   - 点群は画像の時刻（−`image_latency`）に最も近いものを選び、`fusion_sync_tolerance`秒以内でなければ使わない。
+     点群の時刻はgo2_restamp.py（マット側）がPCの時計へ直したもの（`/go2_nav/cloud`）を前提とする。
+   - 各物体に`distance_valid`（距離が求まったか）と`lidar_points`（使った点の数）を付ける。
+   - `draw_lidar_points`がtrueなら、投影した点を検出画像に描く（近いほど赤）。校正が合っているかの確認用。
    raw画像はK/Dで歪み補正し、補正済み画像は`image_is_rectified:=true`でP/Rを使います。
 3. 距離が求まった`labels`の物体は`obstacle_measurements`にも配信します。
 4. 距離が`announce_distance`以下、方位が正面から`front_angle_deg`以内、かつ
@@ -99,6 +105,7 @@ navigation/
 - 停止距離`stop_distance`（既定0.3 m）は機体の**前端**からの空きです。LiDARの距離はbase_link基準なので、
   `front_offset`（base_linkから前端まで、既定0.35 m）を引いて比べます（LiDAR距離0.65 m以内で停止）。
 - 距離が分かる人はLiDAR距離（前端から`stop_distance`以内、左右`corridor_half_width`以内）で判定します。
+  通路上の最も近い人の距離は直近`person_distance_frames`回（既定3）の中央値を使い、1フレームだけの外れ値で止まらないようにします。
   未校正のときは画像中央付近の大きな枠で判定し、LiDARの前方距離から求めた前端の空きが`stop_distance`より大きければ採用しません。
 - 人以外（YOLOが知らない箱も含む）はNav2のcostmapが迂回します。turn_guideが推定した迂回の原因地点
   （`navigation_state.detour_obstacle`）に`static_announce_distance`以内まで近づき、近くに人がいなければ
@@ -138,6 +145,13 @@ Nav2の経路はおよそ1 Hzで再計画されるため、障害物を迂回す
   `header.frame_id`はx右・y下・z前のoptical frameにします。
   既存のROSカメラドライバー、または追加した`go2_camera`（公式SDK2の任意依存）を使えます。
   未校正モードは画像収集専用です。実機の校正値・センサーTFは別途確認してください。
+- **カメラとLiDARの融合の校正（実機が必要）**：校正がないと融合は自動で止まり、人の距離はLiDARの前方距離で代用します。
+  1. 内部パラメーター：チェッカーボードを映して`ros2 run camera_calibration cameracalibrator`等でK/Dを求め、
+     ROS camera_calibration形式のYAMLを`calibration_file`に指定する（640x360配信でも縦横比が同じなら自動で換算）。
+  2. 外部パラメーター：`base_link`→カメラのoptical frameのstatic TFを、取付位置の実測値（x, y, z, roll, pitch, yaw）で配信する。
+  3. 確認：人を1 m・2 m・3 mに立たせ、RVizの検出画像で投影点（`draw_lidar_points`）が人の上に乗るか、
+     `/navigation/detections`の`distance_m`が実距離と合うかを見る。ずれる場合は2.の角度を調整する。
+     歩きながらずれる場合は`image_latency`（画像の遅れ）を0.1〜0.3秒で調整する。
 - **実測運動**：`/odom`の`child_frame_id`は`base_frame`、twistはその座標系の速度とします。
   新鮮なodomがなければ、授業教材の`/sportmodestate`のposition/yaw差分を通知専用に利用します。
   どちらも得られなければ停止と推測せず`UNKNOWN`を出します。標準odom/TFを生成するものではありません。
