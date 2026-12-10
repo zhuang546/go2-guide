@@ -10,7 +10,7 @@ import mat_navigate
 import navigate
 import math
 
-from motion_guard import allowed_velocity, checked_speed, final_heading, route_length, scaled_velocity
+from motion_guard import allowed_velocity, final_heading, route_length, scaled_velocity
 
 
 class TravelLimitsTest(unittest.TestCase):
@@ -32,9 +32,9 @@ class TravelLimitsTest(unittest.TestCase):
         import start_nav2
         self.assertGreaterEqual(start_nav2.YAW_GOAL_TOLERANCE, 3.14)
 
-    def test_speed_cap_does_not_allow_stale_commands(self):
+    def test_commands_are_not_capped_but_stale_ones_are_dropped(self):
         command = (1., 0., 0., 0., 0., 1.)
-        self.assertEqual(allowed_velocity(1., command, 1., 1., 1., 1., True), (.3, .8))
+        self.assertEqual(allowed_velocity(1., command, 1., 1., 1., 1., True), (1., 1.))
         self.assertIsNone(allowed_velocity(1., command, 0., 1., 1., 1., True))
 
 
@@ -64,16 +64,6 @@ class CommandTest(unittest.TestCase):
 
 
 class SpeedAndObstacleTest(unittest.TestCase):
-    def test_speed_parameter_range(self):
-        self.assertEqual(checked_speed(.2), .2)
-        for bad in (0., .01, .15, 1.3, float('nan'), float('inf')):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                checked_speed(bad)
-
-    def test_custom_speed_cap(self):
-        command = (1., 0., 0., 0., 0., 0.)
-        self.assertEqual(allowed_velocity(1., command, 1., 1., 1., 1., True, max_linear=.15)[0], .15)
-
     def test_hold_stops_and_scale_slows_forward_only(self):
         self.assertIsNone(scaled_velocity((.2, .3), True, 1.))
         self.assertIsNone(scaled_velocity(None, False, 1.))
@@ -102,27 +92,26 @@ class IntegratedCommandTest(unittest.TestCase):
                                  '--voice', 'go2', '--speak-result'])
         self.assertEqual(code, 2)
 
-    def test_camera_needs_interface_and_speed_is_checked(self):
+    def test_camera_needs_interface(self):
         with patch.dict('os.environ', {'GO2_NETWORK_INTERFACE': ''}):
             self.assertEqual(self.run_main(['--with-perception', '--network-interface', ''])[0], 2)
-        self.assertEqual(self.run_main(['--max-speed', '1.5'])[0], 2)
 
     def test_integrated_arguments_reach_ros(self):
         code, args = self.run_main(['--live', '--map-verified', '--with-perception', '--network-interface', 'eth0',
-                                    '--rviz', '--voice', 'go2', '--max-speed', '0.25'])
+                                    '--rviz', '--voice', 'go2'])
         self.assertEqual(code, 0)
-        self.assertEqual((args.max_speed, args.voice, args.rviz, args.sport_lease), (.25, 'go2', True, True))
+        self.assertEqual((args.voice, args.rviz, args.sport_lease), ('go2', True, True))
+        self.assertFalse(hasattr(args, 'max_speed'))  # 速度はCLIで指定しない
 
     def test_perception_launch_uses_mat_inputs(self):
         args = navigate.parser().parse_args(['--live', '--with-perception', '--network-interface', 'eth0', '--rviz'])
         command = navigate.perception_command(args, setup_mat=True)
         self.assertEqual(command[:4], ['ros2', 'launch', 'go2_perception', 'go2_field.launch.py'])
         for item in ('publish_lidar_tf:=false', 'enable_detector:=true', 'odom_topic:=/go2_nav/odom', 'cloud_topic:=/go2_nav/cloud',
-                     'rviz:=true', 'disable_builtin_avoid:=true', 'network_interface:=eth0', 'camera:=gst'):
+                     'rviz:=true', 'disable_builtin_avoid:=false', 'network_interface:=eth0', 'camera:=gst'):
             self.assertIn(item, command)
-        args.keep_builtin_avoid, args.use_existing_inputs = True, True
+        args.use_existing_inputs = True
         command = navigate.perception_command(args, setup_mat=True)
-        self.assertIn('disable_builtin_avoid:=false', command)
         self.assertIn('odom_topic:=/odom', command)
 
 
@@ -174,25 +163,23 @@ class WalkFloorTest(unittest.TestCase):
 
     def test_slow_forward_is_raised_to_walking_speed(self):
         from motion_guard import MIN_WALK_MPS, walk_floor
-        self.assertEqual(walk_floor((0.134, 0.02), 0.15), (0.15, 0.02))       # 上限0.15なら上限まで
-        self.assertEqual(walk_floor((0.134, 0.02), 1.2), (MIN_WALK_MPS, 0.02))
-        self.assertEqual(walk_floor((0.3, 0.0), 1.2), (0.3, 0.0))              # 速い指令はそのまま
-        self.assertEqual(walk_floor((0.016, -0.4), 1.2), (0.016, -0.4))       # 旋回中のごく小さい前進
-        self.assertEqual(walk_floor((0.0, 0.4), 1.2), (0.0, 0.4))
-        self.assertIsNone(walk_floor(None, 1.2))                               # 停止（hold等）はそのまま
+        self.assertEqual(walk_floor((0.134, 0.02)), (MIN_WALK_MPS, 0.02))
+        self.assertEqual(walk_floor((0.3, 0.0)), (0.3, 0.0))              # 速い指令はそのまま
+        self.assertEqual(walk_floor((1.5, 2.0)), (1.5, 2.0))              # 上限では切らない
+        self.assertEqual(walk_floor((0.016, -0.4)), (0.016, -0.4))       # 旋回中のごく小さい前進
+        self.assertEqual(walk_floor((0.0, 0.4)), (0.0, 0.4))
+        self.assertIsNone(walk_floor(None))                               # 停止（hold等）はそのまま
 
     def test_slow_turn_in_place_is_raised(self):
         from motion_guard import MIN_TURN_RAD_S, walk_floor
-        self.assertEqual(walk_floor((0.0, 0.147), 1.2), (0.0, MIN_TURN_RAD_S))   # 実機で回らなかった指令
-        self.assertEqual(walk_floor((0.0, -0.1), 1.2), (0.0, -MIN_TURN_RAD_S))   # 向きは保つ
-        self.assertEqual(walk_floor((0.0, 0.147), 1.2, max_yaw=0.2), (0.0, 0.2))  # 旋回上限は超えない
-        self.assertEqual(walk_floor((0.0, 0.02), 1.2), (0.0, 0.02))              # ごく小さい値は止める扱い
-        self.assertEqual(walk_floor((0.3, 0.1), 1.2), (0.3, 0.1))                # 前進中の修正は変えない
+        self.assertEqual(walk_floor((0.0, 0.147)), (0.0, MIN_TURN_RAD_S))   # 実機で回らなかった指令
+        self.assertEqual(walk_floor((0.0, -0.1)), (0.0, -MIN_TURN_RAD_S))   # 向きは保つ
+        self.assertEqual(walk_floor((0.0, 0.02)), (0.0, 0.02))              # ごく小さい値は止める扱い
+        self.assertEqual(walk_floor((0.3, 0.1)), (0.3, 0.1))                # 前進中の修正は変えない
 
-    def test_speed_ceiling_allows_fast_runs(self):
-        self.assertEqual(checked_speed(1.2), 1.2)
-        with self.assertRaises(ValueError):
-            checked_speed(1.3)
+    def test_default_speed_matches_remote_control(self):
+        from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S
+        self.assertEqual((MAX_LINEAR_MPS, MAX_YAW_RAD_S), (.6, 1.5))
 
 
 

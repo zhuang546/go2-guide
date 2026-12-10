@@ -75,7 +75,7 @@ bash scripts/classroom/3_build_image.sh
 ```bash
 bash scripts/classroom/4_run_guide.sh G07 G03 --dry-run     # Go2 없이: 빌드하고 실행할 명령만 표시
 bash scripts/classroom/4_run_guide.sh G07 G03 --plan-only   # Go2 연결 필요: 경로 계산과 RViz만 (기체는 움직이지 않음)
-bash scripts/classroom/4_run_guide.sh G07 G03 --speed 0.3   # 실제 주행 (리모컨으로 멈출 사람 배치)
+bash scripts/classroom/4_run_guide.sh G07 G03               # 실제 주행 (리모컨으로 멈출 사람 배치)
 ```
 - **`--plan-only`도 Go2가 연결되어 있어야 합니다.** 기체는 움직이지 않지만, Go2의 LiDAR와 위치 정보로 경로를 계산하고 실행 전에 Go2에 ping을 보냅니다.
 - **Go2 없이 확인할 수 있는 것:**

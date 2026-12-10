@@ -97,6 +97,22 @@ class FusionGeometryTest(unittest.TestCase):
         self.assertIsNotNone(measure_box(self.BOX, K, OPTICAL_TO_BASE, edge)[0])
         self.assertIsNone(measure_box(self.BOX, K, OPTICAL_TO_BASE, edge, shrink=(0.6, 0.8))[0])
 
+    def test_segmentation_mask_excludes_points_inside_box_but_off_the_person(self):
+        # 枠内の手前0.9 mに机の角（u≈370）、2 mに人（u≈320）。枠だけなら机の距離になるが、
+        # 人の輪郭（マスク：u 300〜340）上の点だけを使えば人の距離になる。
+        desk = np.array([[0.9, -0.09, 0.0], [0.9, -0.09, 0.05], [0.9, -0.09, 0.1]])
+        person = np.array([[2.0, 0.0, 0.0], [2.02, 0.0, 0.1], [2.04, 0.0, 0.2]])
+        points = np.vstack([desk, person])
+        self.assertAlmostEqual(measure_box(self.BOX, K, OPTICAL_TO_BASE, points, min_points=3)[0], hypot(0.9, 0.09))
+        mask = np.zeros((480, 640), dtype=bool)
+        mask[:, 300:341] = True
+        distance, _, count = measure_box(self.BOX, K, OPTICAL_TO_BASE, points, min_points=3, mask=mask)
+        self.assertAlmostEqual(distance, 2.02)
+        self.assertEqual(count, 3)
+        # 画像の外・カメラの後ろの点は無視する。
+        behind = np.array([[-1.0, 0.0, 0.0]] * 3)
+        self.assertEqual(measure_box(self.BOX, K, OPTICAL_TO_BASE, behind, mask=mask), (None, None, 0))
+
     def test_nearest_cluster_splits_on_gap(self):
         order = nearest_cluster([5.0, 2.0, 2.1, 0.5, 5.1, 2.2], gap=0.3, min_points=2)
         self.assertEqual(sorted(order.tolist()), [1, 2, 5])

@@ -30,6 +30,12 @@ def generate_launch_description():
                            profile["translation_m"] + profile["quaternion_xyzw"]):
         transform_args += ["--" + name, str(value)]
     transform_args += ["--frame-id", profile["base_frame"], "--child-frame-id", profile["lidar_frame"]]
+    # カメラとLiDARの対応付け（人の距離）に使うカメラのTF。値はgo2_field.yamlの代用値（URDF）。
+    camera_args = []
+    for name, value in zip(["x", "y", "z", "qx", "qy", "qz", "qw"],
+                           profile["camera_translation_m"] + profile["camera_quaternion_xyzw"]):
+        camera_args += ["--" + name, str(value)]
+    camera_args += ["--frame-id", profile["base_frame"], "--child-frame-id", profile["camera_frame"]]
 
     def camera_is(kind):
         return IfCondition(PythonExpression(["'", arg("camera"), "' == '" + kind + "'"]))
@@ -52,7 +58,10 @@ def generate_launch_description():
                               description="空なら既定のマルチキャストH.264。probe結果のpipelineを指定可"),
         DeclareLaunchArgument("image_topic", default_value="/camera/image_raw"),
         DeclareLaunchArgument("camera_info_topic", default_value="/camera/camera_info"),
-        DeclareLaunchArgument("calibration_file", default_value=""),
+        DeclareLaunchArgument("calibration_file", default_value=str(share / "config" / profile["camera_calibration"]),
+                              description="カメラの内部パラメーター（既定は別のGo2の値で代用）。空なら距離を付けない"),
+        DeclareLaunchArgument("publish_camera_tf", default_value="true",
+                              description="base_link→カメラoptical frameのTF（go2_field.yamlの代用値）を配信する"),
         DeclareLaunchArgument("image_is_rectified", default_value="false"),
         DeclareLaunchArgument("disable_builtin_avoid", default_value="false"),
         DeclareLaunchArgument("rviz", default_value="false"),
@@ -63,6 +72,9 @@ def generate_launch_description():
                               description="YOLOの重み（絶対パス推奨。相対パスは起動したフォルダー基準）"),
         Node(package="tf2_ros", executable="static_transform_publisher", name="go2_recorded_lidar_tf",
              arguments=transform_args, condition=IfCondition(arg("publish_lidar_tf")),
+             parameters=[{"use_sim_time": arg("use_sim_time")}]),
+        Node(package="tf2_ros", executable="static_transform_publisher", name="go2_front_camera_tf",
+             arguments=camera_args, condition=IfCondition(arg("publish_camera_tf")),
              parameters=[{"use_sim_time": arg("use_sim_time")}]),
         Node(package="go2_perception", executable="lidar_proximity", namespace="navigation", output="screen",
              parameters=[crop, {"use_sim_time": arg("use_sim_time")}],

@@ -3,7 +3,7 @@
 /**/object_detector:
   ros__parameters:
     base_frame: base_link
-    model: yolo11n.pt
+    model: yolo11n-seg.pt    # セグメンテーション：人の輪郭上のLiDAR点だけで距離を求める（検出だけの*.ptでは枠で代用）
     confidence: 0.5
     labels: ["person", "chair", "couch", "bench", "dining table",
              "potted plant", "backpack", "suitcase", "bicycle"]
@@ -47,26 +47,26 @@
     recovery_nodes: ["Spin", "BackUp", "Wait"]
 
 # 人(person)の前では停止して待ち、それ以外はNav2の迂回に任せて手前で案内する。
-# 画像のみの判定値（center_fraction、*_height_ratio）はカメラ未校正時の例示値。実機映像で調整する。
+# 人での停止は、カメラ（YOLOの人の輪郭）とLiDARの点を対応付けて距離が求まった人だけで判定する。
+# カメラの内部パラメーター・TFは別のGo2・URDFの代用値（go2_field.yaml）。画像だけの人では止まらない。
 /**/obstacle_arbiter:
   ros__parameters:
     dynamic_labels: ["person"]
     person_distance_frames: 3      # カメラとLiDARで求めた人の距離を、直近この回数の中央値で使う
-    person_stop: false             # false: 人でも停止せず、カメラ（YOLO）は動きに使わない（表示のみ）。減速はLiDAR、
-                                   # 回避はNav2（/scan）だけで行う（実機テスト用、2026-12-09）。
-                                   # true: 前端からstop_distance以内の人で停止し「前方に人がいるため、一時停止します」
-    stop_distance: 0.3             # 機体の前端からこの距離以内の前方の人で停止[m]（LiDARの前方距離で判定）
+    person_stop: true              # true: 前端からstop_distance以内の人で停止し「前方に人がいるため、一時停止します」
+                                   # false: 人でも停止せず、カメラ（YOLO）は動きに使わない（表示のみ）。減速はLiDAR、
+                                   # 回避はNav2（/scan）だけで行う（2026-12-09の実機テストで使用）。
+    stop_distance: 0.65            # 機体の前端からこの距離以内の前方の人で停止[m]（base_linkから1.0 m。カメラと対応付けた人のLiDAR距離で判定）
     front_offset: 0.35             # base_linkから機体前端まで[m]。LiDAR距離からこれを引いた空きで判定
     corridor_half_width: 0.6       # 通路とみなす左右の半幅[m]（距離が分かる場合）
-    center_fraction: 0.5           # 画像中央のこの幅の割合に枠の中心がある人を通路上とみなす
-    min_height_ratio: 0.35         # 枠の高さが画像高さのこの割合以上なら近いとみなす
+    center_fraction: 0.5           # 画像中央のこの幅の割合に枠の中心がある人だけを停止の対象にする
     visible_center_fraction: 0.8   # 静的障害物の案内を控える「近くの人」の判定
     visible_height_ratio: 0.2
     static_announce_distance: 2.0  # 迂回の原因地点にこの距離まで近づいたら案内[m]
     clear_time: 1.5                # 人がこの秒数いなければ再開
     person_memory: 2.0             # 人を見てからこの秒数は静的障害物と言わない
     same_obstacle_radius: 1.0      # 案内済み地点からこの距離以内は同じ障害物[m]
-    slow_distance: 0.3             # 前方の障害物（LiDAR）・迂回地点が機体の前端からこの距離以内なら減速[m]
+    slow_distance: 0.8             # 前方の障害物（LiDAR）・迂回地点が機体の前端からこの距離以内なら減速[m]
     slow_scale: 0.5                # 減速中の前進速度の倍率
     slow_release_time: 1.5         # 障害物が離れてからこの秒数で元の速度に戻す
     slow_announce_cooldown: 10.0   # 減速の案内（SLOW_DOWN）を再び出すまでの秒数

@@ -1,0 +1,31 @@
+# Go2前面カメラ（1280x720）の内部パラメーター。この機体での実測ではない（代用値）。
+# 出典：go2_ros2_sdk（BSD-2-Clause）が別のGo2で求めたROS camera_calibration形式の値
+#   https://github.com/abizovnuralem/go2_ros2_sdk/blob/b440609591a249e7bdd4bbc88e056a3660575447/go2_robot_sdk/calibration/front_camera_720.yaml
+# 同じ型番のカメラでも個体差があるため、チェッカーボードで校正できたらこのファイルを置き換える。
+# gst_cameraの640x360配信には、縦横比が同じなのでobject_detectorが自動で換算する。
+image_width: 1280
+image_height: 720
+camera_name: go2_front_camera
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [864.39938, 0.0, 639.19798,
+         0.0, 863.73849, 373.28118,
+         0.0, 0.0, 1.0]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [-0.354630, 0.102054, -0.001614, -0.001249, 0.000000]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0,
+         0.0, 1.0, 0.0,
+         0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [651.42609, 0.0, 633.16224, 0.0,
+         0.0, 804.93951, 373.8537, 0.0,
+         0.0, 0.0, 1.0, 0.0]

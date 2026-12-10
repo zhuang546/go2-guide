@@ -16,3 +16,10 @@ source_sessions:
 - survey_20261118T052921782432Z
 - survey_20261118T053910447595Z
 - survey_20261118T055221944777Z
+# 前面カメラ（optical frame：x右・y下・z前）の取付位置。実測ではなくUnitree公式URDFの値
+# （unitree_ros go2_description、front_camera_joint：base→(0.32715, -0.00003, 0.04297)、傾きなし）。
+# https://github.com/unitreerobotics/unitree_ros/blob/9f64f72886f224f1b9fb040aac9fa80c68864c99/robots/go2_description/urdf/go2_description.urdf
+camera_frame: go2_camera_optical_frame
+camera_translation_m: [0.32715, -0.00003, 0.04297]
+camera_quaternion_xyzw: [-0.5, 0.5, -0.5, 0.5]   # 機体のx前・y左・z上 → optical frame
+camera_calibration: go2_front_camera_720.yaml     # 同じconfigフォルダーの内部パラメーター（代用値）

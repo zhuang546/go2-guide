@@ -7,10 +7,10 @@
 
 例:
   ros2 run go2_guide guide D10 F03                  # D10の中心・図の右向き(0度)から出発しF03へ
-  ros2 run go2_guide guide D10 F03 --speed 0.3      # 前進速度の上限0.3 m/s
   ros2 run go2_guide guide D10 F03 --start-yaw 90   # 出発時に図の上向き
   ros2 run go2_guide guide D10 F03 --plan-only      # 経路計算だけ（機体は動かない）
 
+走行速度はCLIでは指定しない（go2_mat_navigation/motion_guard.pyのMAX_LINEAR_MPS・MAX_YAW_RAD_S）。
 終了はCtrl+C（停止・取消してから全プロセスを終了する）。リモコンで停止できる人を必ず配置すること。
 """
 
@@ -26,9 +26,6 @@ def parser():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("start", help="出発するマット番号（例 D10）。Go2の基準点をこのマットの中心に置いて止めておく")
     p.add_argument("goal", help="目的地のマット番号（例 F03）")
-    p.add_argument("--speed", type=float,
-                   help="前進速度の上限[m/s]（0.2〜1.2）。省略時は既定値（0.3）。GO2は0.2未満では歩き出さないため、"
-                        "前進指令は0.2まで、その場旋回は0.3 rad/sまで持ち上げる")
     p.add_argument("--start-yaw", type=float, default=0.0,
                    help="出発時のGo2の向き[度]。0=図の右、90=図の上、180=図の左（既定0）")
     p.add_argument("--plan-only", action="store_true", help="経路計算・表示だけ行い、機体は動かさない")
@@ -39,7 +36,6 @@ def parser():
                    help="カメラ映像の取得方法（probe_go2_camera.shの推奨。none=既存の/camera/image_raw）")
     p.add_argument("--network-interface", default=os.environ.get("GO2_NETWORK_INTERFACE", ""),
                    help="Go2に接続した有線NIC名（既定は環境変数GO2_NETWORK_INTERFACE）")
-    p.add_argument("--keep-builtin-avoid", action="store_true", help="Go2内蔵の障害物回避を無効にしない")
     p.add_argument("--use-existing-inputs", action="store_true",
                    help="既存のScanとOdometry TFを使う（別機体・別構成の場合）")
     p.add_argument("--ready-timeout", type=float, default=120.0,
@@ -49,11 +45,10 @@ def parser():
 
 
 def build_command(args, repo, python):
-    """mat_navigate.pyへ渡すコマンド。マットの番号・速度は先に検査する。"""
+    """mat_navigate.pyへ渡すコマンド。マットの番号は先に検査する。"""
     import_paths(repo)
     from map_model import DestinationRegistry
     from mat_navigate import CONFIG
-    from motion_guard import MAX_LINEAR_MPS, checked_speed
 
     registry = DestinationRegistry(CONFIG)
     for label, name in (("出発", args.start), ("目的地", args.goal)):
@@ -62,10 +57,9 @@ def build_command(args, repo, python):
                              "（例 D10。一覧: python3 mat_navigate.py --list）")
     if args.start == args.goal:
         raise ValueError("出発と目的地が同じです")
-    speed = checked_speed(MAX_LINEAR_MPS if args.speed is None else args.speed)
     command = [python, "-u", str(mat_dir(repo) / "mat_navigate.py"),
                "--initial-mat", args.start, "--initial-yaw-deg", str(args.start_yaw),
-               "--initial-position-verified", "--goal", args.goal, "--max-speed", str(speed),
+               "--initial-position-verified", "--goal", args.goal,
                "--with-perception", "--camera", args.camera, "--ready-timeout", str(args.ready_timeout)]
     if args.network_interface:
         command += ["--network-interface", args.network_interface]
@@ -73,13 +67,11 @@ def build_command(args, repo, python):
         command.append("--rviz")
     if args.voice != "none":
         command += ["--voice", args.voice]
-    if args.keep_builtin_avoid:
-        command.append("--keep-builtin-avoid")
     if args.use_existing_inputs:
         command.append("--use-existing-inputs")
     if not args.plan_only:
         command += ["--live", "--map-verified"]
-    return command, speed
+    return command
 
 
 def check_voice(args, repo):
@@ -107,17 +99,18 @@ def main(argv=None):
     try:
         repo = find_repo()
         python = python_for(repo)
-        command, speed = build_command(args, repo, python)
+        command = build_command(args, repo, python)
         check_voice(args, repo)
     except (ValueError, RuntimeError, OSError, KeyError) as exc:
         print("中止: " + str(exc), file=sys.stderr)
         return 2
-    mode = "経路計算のみ（機体は動きません）" if args.plan_only else "実機走行"
-    print(f"Go2案内: {args.start}（向き{args.start_yaw:g}度）→ {args.goal}、前進上限 {speed:g} m/s、{mode}\n"
-          f"  音声: {args.voice}、RViz: {'なし' if args.no_rviz else 'あり'}、カメラ: {args.camera}", flush=True)
     import_paths(repo)
+    from motion_guard import MAX_LINEAR_MPS as speed, MAX_YAW_RAD_S as turn
+    mode = "経路計算のみ（機体は動きません）" if args.plan_only else "実機走行"
+    print(f"Go2案内: {args.start}（向き{args.start_yaw:g}度）→ {args.goal}、前進 {speed:g} m/s・旋回 {turn:g} rad/s、{mode}\n"
+          f"  音声: {args.voice}、RViz: {'なし' if args.no_rviz else 'あり'}、カメラ: {args.camera}", flush=True)
     if speed > 0.5:
-        print(f"  注意: {speed:g} m/sは速く、障害物の手前の減速（前端から0.3 m）や停止が間に合わない場合があります。"
+        print(f"  注意: {speed:g} m/sは速く、障害物の手前の減速（前端から0.8 m）や人の前の停止（0.65 m）が間に合わない場合があります。"
               "広い場所で、リモコンですぐ止められる状態で走らせてください。", flush=True)
     if not args.plan_only:
         print("  Go2の基準点を出発マットの中心に置き、指定の向きで停止させてあること、"

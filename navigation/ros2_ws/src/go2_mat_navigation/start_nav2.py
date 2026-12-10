@@ -2,11 +2,12 @@
 """Start Humble's installed Nav2 with this map and conservative Go2 parameters."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
 
-from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S, MIN_TURN_RAD_S, checked_speed
+from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S, MIN_TURN_RAD_S
 
 YAW_GOAL_TOLERANCE = 3.14  # 向きは見ない（±πで常に満たす）
 
@@ -41,6 +42,12 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
         costmap.update(use_sim_time=False, robot_base_frame='base_link', robot_radius=radius,
                        resolution=resolution, track_unknown_space=True, transform_tolerance=.5)
         costmap.pop('footprint', None)
+        if key == 'local_costmap':
+            # DWBは軌道（速度×sim_time）がlocal costmapの外に出ると不正として捨てる（"Trajectory Goes Off Grid"）。
+            # 既定の3 m四方では約0.88 m/sを超える直進軌道が全て捨てられるので、巡航速度の軌道が収まる大きさにする。
+            reach = max_linear * float(dwb.get('sim_time', 1.7)) + .3
+            size = max(float(costmap.get('width', 3)), 2 * math.ceil(reach))
+            costmap.update(width=int(size), height=int(size))
         if 'inflation_layer' in costmap:
             costmap['inflation_layer'].update(inflation_radius=max(radius + .2, .55), cost_scaling_factor=3.0)
         # Both maps use live LaserScan data for obstacle marking and clearing.
@@ -79,14 +86,9 @@ def main():
     parser.add_argument('--odom-topic', default='/odom')
     parser.add_argument('--config', default=str(Path(__file__).parent / 'config' / 'destinations.json'))
     parser.add_argument('--print-only', action='store_true')
-    parser.add_argument('--max-speed', type=float, default=MAX_LINEAR_MPS, help='前進速度の上限[m/s]')
     parser.add_argument('--progress-timeout', type=float, default=15.0,
                         help='この秒数進まなければNav2が中止する（人の通過待ちを使う場合は長くする）')
     args = parser.parse_args()
-    try:
-        args.max_speed = checked_speed(args.max_speed)
-    except ValueError as exc:
-        parser.error(str(exc))
     if not 5. <= args.progress_timeout <= 120.:
         parser.error('--progress-timeoutは5〜120秒にしてください')
     import yaml
@@ -98,7 +100,7 @@ def main():
     blank_map = config.get('localization_mode') == 'initial_pose_odometry'
     params = configure(yaml.safe_load(installed.read_text()), args.scan_topic, args.odom_topic,
                        float(config['robot_radius_plus_margin']), float(config['map']['resolution']), blank_map=blank_map,
-                       max_linear=args.max_speed, progress_timeout=args.progress_timeout)
+                       progress_timeout=args.progress_timeout)
     params['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml'] = str(root / 'config' / ('navigate_mat.xml' if blank_map else 'navigate.xml'))
     if args.print_only:
         print(yaml.safe_dump(params, allow_unicode=True))

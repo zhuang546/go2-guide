@@ -2,6 +2,7 @@
 
 from go2_perception.obstacle_policy import (
     MOVING_OBSTACLE, PATH_CLEAR, SLOW_DOWN, STATIC_OBSTACLE, GuardConfig, ObstaclePolicy, assess, in_corridor,
+    person_ahead_distance,
 )
 
 CONFIG = GuardConfig()
@@ -16,44 +17,35 @@ def person(x1=270, y1=100, x2=370, y2=400, **extra):
     return dict(label="person", confidence=0.9, bbox=[x1, y1, x2, y2], **extra)
 
 
-def test_camera_only_person_in_center_and_large_blocks():
-    assert assess(frame(person()), LABELS, None, CONFIG) == (True, True)
-    # 画面の端、または小さい（遠い）人は停止しない。
-    assert assess(frame(person(0, 100, 100, 400)), LABELS, None, CONFIG)[0] is False
-    assert assess(frame(person(300, 200, 340, 260)), LABELS, None, CONFIG)[0] is False
-    # 椅子は大きく中央でも停止しない（迂回はNav2が行う）。
-    chair = dict(label="chair", confidence=0.9, bbox=[270, 100, 370, 400])
-    assert assess(frame(chair), LABELS, None, CONFIG) == (False, False)
+def decide(detections, config=CONFIG):
+    """arbiterと同じ順序：融合した人の距離（1フレーム）→ assess。"""
+    return assess(detections, LABELS, config, person_ahead_distance(detections, LABELS, config))
 
 
-def test_lidar_front_distance_vetoes_camera_only_but_unknown_does_not():
-    # 停止は機体の前端から0.3 m以内（LiDARはbase_link基準なので、front_offset 0.35 mを足した0.65 m以内）。
-    assert assess(frame(person()), LABELS, 4.0, CONFIG)[0] is False
-    assert assess(frame(person()), LABELS, 2.0, CONFIG)[0] is False   # 以前は2 m先の人でも停止していた
-    assert assess(frame(person()), LABELS, 1.2, CONFIG)[0] is False
-    assert assess(frame(person()), LABELS, 0.70, CONFIG)[0] is False  # 前端から0.35 m
-    assert assess(frame(person()), LABELS, 0.64, CONFIG)[0] is True   # 前端から0.29 m
-    assert assess(frame(person()), LABELS, 0.45, CONFIG)[0] is True
-    assert assess(frame(person()), LABELS, None, CONFIG)[0] is True
+def test_camera_only_person_never_blocks():
+    # 距離のない（カメラとLiDARを対応付けられない）人は、中央で大きくても止まらない。
+    # 以前はLiDARの前方距離（人以外の物体かもしれない）で代用して止まっていた。
+    assert decide(frame(person())) == (False, True)
+    chair = dict(label="chair", confidence=0.9, bbox=[270, 100, 370, 400], distance_m=0.5, bearing_deg=0.0)
+    assert decide(frame(chair)) == (False, False)   # 人以外は距離があっても止まらない（迂回はNav2）
 
 
-def test_measured_distance_uses_corridor_instead_of_image_size():
-    small = person(300, 200, 340, 260, distance_m=0.6, bearing_deg=5.0)   # 前端から約0.25 m
-    assert assess(frame(small), LABELS, 9.0, CONFIG)[0] is True
-    ahead = person(distance_m=0.8, bearing_deg=0.0)                       # 前端から0.45 m
-    assert assess(frame(ahead), LABELS, 0.8, CONFIG) == (False, True)
-    side = person(distance_m=1.5, bearing_deg=60.0)  # 横に1.3m：通路の外
-    assert assess(frame(side), LABELS, None, CONFIG)[0] is False
-    near_but_outside_stop = person(distance_m=2.8, bearing_deg=0.0)
-    assert assess(frame(near_but_outside_stop), LABELS, None, CONFIG) == (False, True)
-    far = person(distance_m=3.5, bearing_deg=0.0)
-    assert assess(frame(far), LABELS, None, CONFIG) == (False, False)
+def test_fused_person_blocks_only_when_close_ahead_and_in_image_center():
+    # 停止は機体の前端から0.3 m以内（base_link基準でfront_offset 0.35 mを足した0.65 m以内）。
+    assert decide(frame(person(distance_m=0.6, bearing_deg=0.0)))[0] is True
+    assert decide(frame(person(300, 200, 340, 260, distance_m=0.6, bearing_deg=5.0)))[0] is True  # 小さい枠でも距離で判定
+    assert decide(frame(person(distance_m=0.7, bearing_deg=0.0))) == (False, True)   # 前端から0.35 m
+    assert decide(frame(person(0, 100, 100, 400, distance_m=0.6, bearing_deg=0.0)))[0] is False  # 画像の端
+    assert decide(frame(person(distance_m=1.5, bearing_deg=60.0)))[0] is False        # 横に1.3 m：通路の外
+    assert decide(frame(person(distance_m=2.8, bearing_deg=0.0))) == (False, True)
+    assert decide(frame(person(distance_m=3.5, bearing_deg=0.0))) == (False, False)
     assert not in_corridor(dict(distance_m=1.0, bearing_deg=180.0), 0, 0, .5, .3, 2.0, .6)
 
 
 def test_malformed_detection_is_ignored():
-    assert assess({"objects": [person()]}, LABELS, None, CONFIG) == (False, False)
-    assert assess(frame(dict(label="person", bbox=[1, 2])), LABELS, None, CONFIG) == (False, False)
+    assert decide({"objects": [person()]}) == (False, False)
+    assert decide({"objects": [person(distance_m=0.5, bearing_deg=0.0)]}) == (False, True)  # 画像の大きさが不明
+    assert decide(frame(dict(label="person", bbox=[1, 2]))) == (False, False)
 
 
 def test_stop_wait_resume_only_while_navigating():
@@ -143,8 +135,8 @@ def test_camera_does_not_affect_motion_when_person_stop_is_off():
     from go2_perception.obstacle_policy import ObstaclePolicy, SLOW_DOWN
     config = GuardConfig(person_stop=False)
     policy = ObstaclePolicy(config)
-    # 中央の大きな人（LiDARの前方距離が分からない）：以前は停止。今はカメラを動きに使わないので通常速度。
-    blocking, nearby = assess(frame(person()), LABELS, None, config)
+    # 前方の近い人：person_stop=trueなら停止。falseではカメラを動きに使わないので通常速度。
+    blocking, nearby = decide(frame(person(distance_m=0.6, bearing_deg=0.0)), config)
     assert blocking is True
     assert policy.update(0.0, True, blocking, nearby, None, None) == []
     assert policy.blocked is False and policy.slow is False and policy.speed_scale == 1.0
@@ -166,11 +158,13 @@ def test_person_stop_on_still_holds():
 # カメラとLiDARで求めた人の距離（平滑化済み）で停止を判定する。
 def test_person_ahead_distance_uses_corridor():
     from go2_perception.obstacle_policy import GuardConfig, person_ahead_distance
-    detections = {"objects": [
-        {"label": "person", "distance_m": 2.0, "bearing_deg": 0.0},
-        {"label": "person", "distance_m": 1.0, "bearing_deg": 80.0},   # 横にいる人
-        {"label": "chair", "distance_m": 0.5, "bearing_deg": 0.0},
-        {"label": "person", "bbox": [0, 0, 10, 10]},                     # 距離なし
+    center = [270, 100, 370, 400]
+    detections = {"width": 640, "height": 480, "objects": [
+        {"label": "person", "distance_m": 2.0, "bearing_deg": 0.0, "bbox": center},
+        {"label": "person", "distance_m": 1.0, "bearing_deg": 80.0, "bbox": center},   # 横にいる人
+        {"label": "person", "distance_m": 0.8, "bearing_deg": 0.0, "bbox": [0, 100, 100, 400]},  # 画像の端
+        {"label": "chair", "distance_m": 0.5, "bearing_deg": 0.0, "bbox": center},
+        {"label": "person", "bbox": center},                                             # 距離なし
     ]}
     assert abs(person_ahead_distance(detections, {"person"}, GuardConfig()) - 2.0) < 1e-9
     assert person_ahead_distance({"objects": []}, {"person"}, GuardConfig()) is None
@@ -182,7 +176,7 @@ def test_smoothed_distance_decides_blocking():
     # このフレームの値は0.5 m（近い外れ値）でも、平滑化した距離が2.0 mなら止まらない。
     detections = {"width": 640, "height": 480, "objects": [
         {"label": "person", "distance_m": 0.5, "bearing_deg": 0.0, "bbox": [200, 0, 440, 480]}]}
-    assert not assess(detections, {"person"}, 2.0, config, person_distance=2.0)[0]
-    assert assess(detections, {"person"}, 2.0, config, person_distance=0.6)[0]
-    # 平滑化した距離がなければ、従来どおりそのフレームの距離で判定する。
-    assert assess(detections, {"person"}, 2.0, config)[0]
+    assert not assess(detections, {"person"}, config, person_distance=2.0)[0]
+    assert assess(detections, {"person"}, config, person_distance=0.6)[0]
+    # 平滑化した距離がなければ止まらない（そのフレームの距離だけでは判定しない）。
+    assert not assess(detections, {"person"}, config)[0]

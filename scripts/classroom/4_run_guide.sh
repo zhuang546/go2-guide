@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # [수업용 머신 / 시연할 때마다] 컨테이너 안에서 Go2 안내（scripts/run_guide.sh）를 실행한다。
 #   bash scripts/classroom/4_run_guide.sh G07 G03 --plan-only   # 경로 계산·RViz만（기체는 움직이지 않음）
-#   bash scripts/classroom/4_run_guide.sh G07 G03 --speed 0.3   # 실제 주행
+#   bash scripts/classroom/4_run_guide.sh G07 G03               # 실제 주행
 #   bash scripts/classroom/4_run_guide.sh G07 G03 --dry-run    # Go2 없이 확인（실행할 명령만 표시）
 #   GO2_SOFTWARE_GL=1 bash scripts/classroom/4_run_guide.sh ... # RViz 화면이 깨지거나 뜨지 않을 때
 # 옵션은 run_guide.sh와 같다（--help）。종료는 Ctrl+C。

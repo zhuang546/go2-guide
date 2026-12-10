@@ -13,7 +13,7 @@
 
 ```bash
 bash scripts/setup_once.sh                         # clone後に一度だけ（下の「初回だけの準備」をまとめて行う）
-bash scripts/run_guide.sh D10 F03 --speed 0.3     # 環境の読み込み・必要ならビルド・起動を1コマンドで
+bash scripts/run_guide.sh D10 F03                 # 環境の読み込み・必要ならビルド・起動を1コマンドで
 ```
 
 `run_guide.sh`の引数はそのまま`ros2 run go2_guide guide`に渡ります。同じ端末で続けて使う場合：
@@ -23,7 +23,6 @@ source scripts/env_go2.sh                          # venv・ROS・unitree_ros2�
 go2_build_if_needed                                # ソースを変えたとき（未ビルド・古い場合だけビルド）
 
 ros2 run go2_guide guide D10 F03                  # D10の中心・図の右向き(0度)から出発しF03へ
-ros2 run go2_guide guide D10 F03 --speed 0.3     # 前進速度の上限[m/s]（省略時0.3、0.2〜1.2）
 ros2 run go2_guide guide D10 F03 --start-yaw 90   # 出発時の向き（0=図の右、90=図の上、180=図の左）
 ros2 run go2_guide guide D10 F03 --plan-only      # 経路計算・表示だけ（機体は動かない）
 ```
@@ -33,7 +32,7 @@ ros2 run go2_guide guide D10 F03 --plan-only      # 経路計算・表示だけ�
 - 既存のNav2・SLAM・Scan/TF・WebRTC音声プログラム・スマホアプリは終了しておきます。
 - 終了はCtrl+C（Nav2の取消とGo2の停止の後、全プロセスを終了）。リモコンで停止できる人を必ず配置します。
 - 主なオプション：`--voice go2|local|none`、`--no-rviz`、`--camera gst|sdk2|none`、`--network-interface`、
-  `--keep-builtin-avoid`、`--use-existing-inputs`、`--dry-run`（実行するコマンドの表示だけ）。
+  `--use-existing-inputs`、`--dry-run`（実行するコマンドの表示だけ）。Go2内蔵の障害物回避は安全装置として常に有効のまま（実機走行中も無効にしない）。
 
 ## 初回だけの準備（scripts/setup_once.shが行う内容）
 
@@ -41,7 +40,7 @@ ros2 run go2_guide guide D10 F03 --plan-only      # 経路計算・表示だけ�
 - `~/unitree_ros2`の取得とビルド（場所は`scripts/go2_local.env`の`UNITREE_ROS2_DIR`で変更可）
 - `navigation/.venv`（`--system-site-packages`）と`navigation/requirements.txt`・`interaction/go2_voice/requirements.txt`
 - `scripts/go2_local.env`（NIC名）と`interaction/go2_voice/.env`（Go2接続・OpenRouterのキー）の作成と確認
-- `yolo11n.pt`の取得、`go2_perception`・`go2_guide`のビルド、日本語の案内音声の作成
+- `yolo11n-seg.pt`の取得、`go2_perception`・`go2_guide`のビルド、日本語の案内音声の作成
 
 案内音声を手動で作る場合（OpenRouterのキーを`interaction/go2_voice/.env`に、ffmpegが必要）：
 
@@ -68,17 +67,17 @@ Parallelsの「デバイス → USB と Bluetooth」でUSB-LANを接続し直し
 |---|---|---|
 | 案内開始 | Nav2のgoalを送信 | 目的地への案内を開始します。 |
 | 進行方向が変わった（1秒続いたら） | ― | 直進します。／左に曲がります。／右に曲がります。／まもなく目的地に到着します。 |
-| 前方の通路に人（機体の前端から0.3 m以内）※`person_stop: true`の場合 | 停止（Nav2のgoalは残す） | 前方に人がいるため、一時停止します。 |
+| 前方の通路に人（機体の前端から0.65 m以内）※`person_stop: true`の場合 | 停止（Nav2のgoalは残す） | 前方に人がいるため、一時停止します。 |
 | 人がいなくなった（1.5秒） | 再開 | 前方が空きました。案内を再開します。 |
 | カメラ・YOLOの検出が途切れた | 停止（5秒を超えたら中止） | 画面のみ：カメラの映像を確認しています |
-| 障害物（人を含む）が機体の前端から0.3 m以内（LiDAR） | 前進速度を半分に | 障害物が近いため、ゆっくり進みます。 |
+| 障害物（人を含む）が機体の前端から0.8 m以内（LiDAR） | 前進速度を半分に | 障害物が近いため、ゆっくり進みます。 |
 | Nav2が迂回 | 迂回経路を走行 | 前方に障害物があります。迂回します。 |
 | 到着 | 停止 | 目的地に到着しました。 |
 | 到着できない・中止 | 停止 | 目的地に到着できなかったため、案内を中止します。 |
 
-- 現在は実機テストのため`perception.yaml`の`obstacle_arbiter`で`person_stop: false`です。人でも停止せず、カメラ（YOLO）は動きに使いません（RVizの表示のみ。映像が途切れても止まりません）。減速はLiDARの前方距離、回避はNav2（`/scan`）だけで行います。`true`で人の前での停止に戻ります。
-- `--speed`は0.2〜1.2 m/s（既定0.3）。GO2は約0.2 m/s未満の前進指令では歩き出さない（実機で0.12〜0.14 m/sが30秒間ほぼ前進せず）ため、GO2移動変換は0.05〜0.2 m/sの前進指令を0.2 m/sに持ち上げます。0.5 m/sを超えると障害物の手前の減速・停止が間に合わない場合があります。
-- 旋回の上限は0.8 rad/sです。遅いその場旋回（実機で0.147 rad/sが14秒間回らず）はGO2移動変換が0.3 rad/sに持ち上げます（推定値。ログの「実測 旋回」で確認して`motion_guard.py`の`MIN_TURN_RAD_S`を調整）。
+- `perception.yaml`の`obstacle_arbiter`は`person_stop: true`（人の前で停止）です。`false`にすると人でも停止せず、カメラ（YOLO）は動きに使いません（RVizの表示のみ）。減速はLiDARの前方距離、回避はNav2（`/scan`）だけで行います。
+- 走行速度はCLIでは指定しません。前進0.6 m/s・旋回1.5 rad/s（旋回はGO2のリモコン操作時の速さ）で、`go2_mat_navigation/motion_guard.py`の`MAX_LINEAR_MPS`・`MAX_YAW_RAD_S`です。Nav2の巡航速度に使い、GO2移動変換は上限で切りません。GO2は約0.2 m/s未満の前進指令では歩き出さない（実機で0.12〜0.14 m/sが30秒間ほぼ前進せず）ため、GO2移動変換は0.05〜0.2 m/sの前進指令を0.2 m/sに持ち上げます。0.5 m/sを超えると障害物の手前の減速・停止が間に合わない場合があります。
+- 遅いその場旋回（実機で0.147 rad/sが14秒間回らず）はGO2移動変換が0.3 rad/sに持ち上げます（推定値。ログの「実測 旋回」で確認して`motion_guard.py`の`MIN_TURN_RAD_S`を調整）。
 - 到着は位置（0.15 m以内）だけで判定し、向きは見ません。ゴールの向きは経路の最後の進行方向にするので、到着後に向きを合わせる旋回をしません。
 - 走行には制限時間がありません。進まない場合はNav2の進捗判定（30秒）と再試行の後に「到着できなかった」で終わります。
 - GO2移動変換は走行中、1秒ごとにNav2の指令・GO2へ送った速度・実測の移動/旋回の速さ（位置・向きの変化から計算）・止めた理由をログ（`logs/go2_velocity_bridge.py_*.log`）に残します。
@@ -93,8 +92,8 @@ Parallelsの「デバイス → USB と Bluetooth」でUSB-LANを接続し直し
 ## 仕組み
 
 ```text
-ros2 run go2_guide guide D10 F03 --speed 0.2
-  └─ mat_navigate.py --initial-mat D10 --goal F03 --live --max-speed 0.2 --with-perception --rviz --voice go2
+ros2 run go2_guide guide D10 F03
+  └─ mat_navigate.py --initial-mat D10 --goal F03 --live --with-perception --rviz --voice go2
        ├─ start_mat_navigation.py   LiDAR TF・/scan・odom TF・初期位置・Nav2（進捗判定30秒）
        ├─ go2_velocity_bridge.py    /cmd_vel → Go2。/navigation/holdで停止、/navigation/speed_scaleで減速
        ├─ ros2 launch go2_perception go2_field.launch.py

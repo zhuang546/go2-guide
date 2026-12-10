@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Go2案内ロボットの統合起動を1コマンドで行う。
-#   bash scripts/run_guide.sh D10 F03 --speed 0.3
+#   bash scripts/run_guide.sh D10 F03
 #   bash scripts/run_guide.sh D10 F03 --plan-only       # 経路計算だけ（機体は動かない）
 #   bash scripts/run_guide.sh --help
 # 環境の読み込み（scripts/env_go2.sh）→ 未ビルド・ソース更新時だけビルド → ros2 run go2_guide guide "$@"。

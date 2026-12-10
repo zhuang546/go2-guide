@@ -246,7 +246,7 @@ local_costmap:
 
 - Go2のカメラ画像をROSに流す方法。`navigation/scripts/probe_go2_camera.sh`の結果で確定する
   （GStreamerマルチキャスト／`/frontvideostream`／SDK2／WebRTC）。カメラの校正、取付位置（TF）
-- `obstacle_arbiter`の画像のみの判定値（`center_fraction`、`min_height_ratio`）は実機映像で未調整
+- カメラの内部パラメーター・取付位置は代用値（別のGo2の校正値とURDF）。実機での投影の確認は未実施
 - `/api/obstacles_avoid/request`が授業のunitree_ros2で受け付けられるか（実機で未確認）
 - カメラの`base_link`からの取付位置の実測（LiDARはGo2内部の値を上に記録。物理的な実測は未実施）
 - `base_link`→`utlidar_lidar`のstatic TFと`odom`→`base_link`のTFを誰が配信するか（Go2は`/tf`を配信しない）

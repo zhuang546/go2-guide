@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nav2 Twist -> Go2 Sport Request, bounded and gated by fresh data/goal heartbeat."""
+"""Nav2 Twist -> Go2 Sport Request, gated by fresh data/goal heartbeat (no speed cap; slow commands are raised)."""
 import argparse
 import collections
 import json
@@ -7,8 +7,7 @@ import math
 import signal
 import time
 
-from motion_guard import (MAX_LINEAR_MPS, allowed_velocity, checked_speed, measured_motion, scaled_velocity,
-                          walk_floor)
+from motion_guard import allowed_velocity, measured_motion, scaled_velocity, walk_floor
 from sport_lease import SportLease
 
 
@@ -19,16 +18,11 @@ def main():
     parser.add_argument('--state-topic', default='/sportmodestate')
     parser.add_argument('--scan-topic', default='/scan')
     parser.add_argument('--cmd-topic', default='/cmd_vel')
-    parser.add_argument('--max-speed', type=float, default=MAX_LINEAR_MPS, help='前進速度の上限[m/s]')
     parser.add_argument('--hold-topic', default='', help='trueの間は停止（人の通過待ち）。未受信・途絶時も停止')
     parser.add_argument('--speed-scale-topic', default='', help='前進速度の倍率（人以外の障害物の手前で減速）')
     args, ros_args = parser.parse_known_args()
     if args.sport_lease and not args.live:
         parser.error('--sport-leaseには--liveが必要です')
-    try:
-        args.max_speed = checked_speed(args.max_speed)
-    except ValueError as exc:
-        parser.error(str(exc))
     import rclpy
     from rclpy.node import Node
     from rclpy.signals import SignalHandlerOptions
@@ -161,7 +155,7 @@ def main():
         def report(self):
             reason = self.readiness()
             self.status_pub.publish(String(data=json.dumps(dict(mode='live' if args.live else 'dry_run',
-                ready=reason is None, reason=reason, moving=self.moving, max_speed=args.max_speed,
+                ready=reason is None, reason=reason, moving=self.moving,
                 hold=self.holding() if args.hold_topic else None,
                 speed_scale=self.current_scale()), ensure_ascii=False)))
 
@@ -196,8 +190,8 @@ def main():
             if self.lease is not None and self.readiness(check_lease=False) is None:
                 self.lease.tick()
             allowed = allowed_velocity(time.monotonic(), self.command, self.cmd_time, self.state_time, self.scan_time,
-                                       self.active_time, self.active, max_linear=args.max_speed)
-            cmd = walk_floor(scaled_velocity(allowed, self.holding(), self.current_scale()), args.max_speed)
+                                       self.active_time, self.active)
+            cmd = walk_floor(scaled_velocity(allowed, self.holding(), self.current_scale()))
             # Multiple cmd_vel sources require operator correction, not arbitration here.
             reason = self.readiness()
             if reason is not None:

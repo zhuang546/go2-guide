@@ -87,11 +87,13 @@ def nearest_cluster(distances, gap, min_points):
 
 
 def measure_box(box, k, rotation, points, translation=(0.0, 0.0, 0.0),
-                shrink=(1.0, 1.0), min_points=1, gap=0.3):
+                shrink=(1.0, 1.0), min_points=1, gap=0.3, mask=None):
     """枠内に投影された点から物体の水平距離・方位・使った点の数を返す。求まらなければ(None, None, 0)。
 
     boxは(x1, y1, x2, y2)画素、pointsはcrop_obstacles済みのロボット座標系の点。
     shrinkは枠の中央だけを使う割合（横, 縦）。人の枠の端は背景が多いため。
+    mask（画像と同じ大きさのbool配列。YOLOのセグメンテーション）があれば、枠の代わりに
+    マスク上に投影された点だけを使う（枠内でも物体ではない背景・手前の別物体の点を除く）。
     枠内の点を距離で群に分け（nearest_cluster）、min_points以上ある最も近い群の距離・方位の中央値を使う。
     """
     if points is None or len(points) == 0 or k[0] <= 0.0 or k[4] <= 0.0:
@@ -100,8 +102,15 @@ def measure_box(box, k, rotation, points, translation=(0.0, 0.0, 0.0),
     cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
     half_w, half_h = (x2 - x1) * shrink[0] / 2.0, (y2 - y1) * shrink[1] / 2.0
     uv = project_points(points, k, rotation, translation)
-    with np.errstate(invalid="ignore"):
-        inside = ((np.abs(uv[:, 0] - cx) <= half_w) & (np.abs(uv[:, 1] - cy) <= half_h))
+    if mask is not None:
+        height, width = mask.shape
+        with np.errstate(invalid="ignore"):   # カメラの後ろの点はNaN（範囲外として除く）
+            valid = (uv[:, 0] >= 0) & (uv[:, 0] < width) & (uv[:, 1] >= 0) & (uv[:, 1] < height)
+        inside = np.zeros(len(uv), dtype=bool)
+        inside[valid] = mask[uv[valid, 1].astype(int), uv[valid, 0].astype(int)]
+    else:
+        with np.errstate(invalid="ignore"):
+            inside = ((np.abs(uv[:, 0] - cx) <= half_w) & (np.abs(uv[:, 1] - cy) <= half_h))
     if not inside.any():
         return None, None, 0
     candidates = np.asarray(points, dtype=float)[inside]

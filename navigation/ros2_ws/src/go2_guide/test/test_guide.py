@@ -12,29 +12,32 @@ def command(*argv):
 
 
 def test_live_command_enables_everything():
-    cmd, speed = command("D10", "F03", "--network-interface", "eth0")
-    assert speed == pytest.approx(0.3)
+    cmd = command("D10", "F03", "--network-interface", "eth0")
     joined = " ".join(cmd)
     for part in ("--initial-mat D10", "--initial-yaw-deg 0.0", "--goal F03", "--with-perception", "--rviz",
-                 "--voice go2", "--live --map-verified", "--max-speed 0.3", "--network-interface eth0"):
+                 "--voice go2", "--live --map-verified", "--network-interface eth0"):
         assert part in joined
     assert cmd[2].endswith("go2_mat_navigation/mat_navigate.py")
+    assert "--max-speed" not in cmd  # 速度はCLIで渡さず、motion_guard.pyの既定値を使う
 
 
-def test_speed_yaw_and_options():
-    cmd, speed = command("D10", "F03", "--speed", "0.25", "--start-yaw", "90", "--plan-only",
-                         "--voice", "none", "--no-rviz", "--camera", "none")
-    assert speed == pytest.approx(0.25)
+def test_yaw_and_options():
+    cmd = command("D10", "F03", "--start-yaw", "90", "--plan-only",
+                  "--voice", "none", "--no-rviz", "--camera", "none")
     assert "--live" not in cmd and "--rviz" not in cmd and "--voice" not in cmd
     assert cmd[cmd.index("--initial-yaw-deg") + 1] == "90.0"
     assert cmd[cmd.index("--camera") + 1] == "none"
 
 
-@pytest.mark.parametrize("argv", [("Z99", "F03"), ("D10", "D10"), ("D10", "F03", "--speed", "1.5"),
-                                  ("D10", "F03", "--speed", "0.15")])
+@pytest.mark.parametrize("argv", [("Z99", "F03"), ("D10", "D10")])
 def test_invalid_inputs_are_rejected_before_starting(argv):
     with pytest.raises(ValueError):
         command(*argv)
+
+
+def test_speed_option_is_removed():
+    with pytest.raises(SystemExit):
+        guide.parser().parse_args(["D10", "F03", "--speed", "0.3"])
 
 
 def test_dry_run_prints_without_starting(capsys):

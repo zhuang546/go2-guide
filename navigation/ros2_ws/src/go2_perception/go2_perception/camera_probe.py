@@ -354,7 +354,7 @@ def probe_yolo(out):
         frame = cv2.imread(str(images[0]))
     if frame is None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-    model = YOLO("yolo11n.pt")
+    model = YOLO("yolo11n-seg.pt")
     result = {"verdict": "recorded", "input_size": [frame.shape[1], frame.shape[0]]}
     for size in (640, 480, 320):
         model(frame, imgsz=size, verbose=False)  # 初回の準備時間を除く
