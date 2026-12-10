@@ -65,11 +65,13 @@ WAV作成にはOpenRouter設定とffmpegが必要です。走行時はWAVを再�
 2c. 障害物・RViz・音声案内と一括で起動する（統合起動）
 障害物担当のgo2_perception（カメラ・YOLO、人の前での一時停止、人以外の障害物の手前での減速、
 進行方向の判定）、RVizの案内表示、日本語の音声案内を同時に起動する入口がgo2_guideパッケージです。
-  ros2 run go2_guide guide D10 F03 --speed 0.3
+  ros2 run go2_guide guide D10 F03
 詳細はnavigation/ros2_ws/src/go2_guide/README.mdを参照してください。内部では次と同じです。
   python3 mat_navigate.py --initial-mat D10 --initial-yaw-deg 0 --initial-position-verified --goal F03 \
-    --live --map-verified --max-speed 0.3 --with-perception --rviz --voice go2
---max-speedは前進速度の上限[m/s]（既定0.3、0.2〜1.2）で、Nav2・GO2移動変換に反映します。
+    --live --map-verified --with-perception --rviz --voice go2
+走行速度はCLIでは指定しません。前進0.6m/s・旋回1.5rad/s（motion_guard.pyのMAX_LINEAR_MPS・MAX_YAW_RAD_S）を
+Nav2の巡航速度に使います。GO2移動変換は上限で切りません。
+Go2内蔵の障害物回避は安全装置として常に有効のまま（実機走行中も無効にしない）です。
 --with-perceptionでは、GO2移動変換が/navigation/hold（人の通過待ち）で停止し、/navigation/speed_scaleで減速します。
 人の通過待ちの間も、Nav2の進捗判定は30秒まで待ちます。
 カメラ・YOLOの検出が途切れた間は/navigation/holdで停止して待ち、5秒を超えて途切れた場合や、
@@ -141,7 +143,7 @@ Ctrl+Cや対話モードの「停止」で取消・停止を試みます。リ�
 
 9. 制約
 オドメトリ方式では歩行の滑りなどで位置誤差が蓄積します。短距離で精度を確認してください。
-前進上限は既定0.3m/s、旋回上限は0.8rad/sです。GO2が反応しない遅い指令は、前進0.2m/s・その場旋回0.3rad/sへ持ち上げます。
+前進速度は0.6m/s、旋回速度は1.5rad/sです（Nav2の設定。GO2移動変換では上限で切りません）。GO2が反応しない遅い指令は、前進0.2m/s・その場旋回0.3rad/sへ持ち上げます。
 到着はNav2の成功と地図上の実測位置（0.3m以内）で確認します。向きは判定せず、ゴールの向きは経路の最後の進行方向にします
 （マットの向きに合わせる旋回で到着できなかったため。2026-12-09実機）。
 走行には制限時間を設けません。進まない場合はNav2の進捗判定（統合起動では30秒）と再試行の後に失敗で終わります。

@@ -133,4 +133,4 @@ allow_display() {
 }
 
 # 컨테이너 안에서 먼저 실행할 준비（홈 폴더、YOLO 가중치）
-CONTAINER_PREP='mkdir -p "$HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"; [ -f yolo11n.pt ] || cp /opt/go2/yolo11n.pt .'
+CONTAINER_PREP='mkdir -p "$HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"; [ -f yolo11n-seg.pt ] || cp /opt/go2/yolo11n-seg.pt .'

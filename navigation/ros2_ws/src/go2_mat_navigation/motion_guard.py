@@ -1,10 +1,10 @@
 """Pure command checks, shared by the real bridge and tests."""
 import math
 
-MAX_LINEAR_MPS = .3         # 既定の前進上限（0.23では実機で走行できた。0.2未満は歩き出さない）
-# 旋回の上限。0.4では実機の90°旋回に約13秒かかり、目的地手前で旋回だけを続けた（2026-12-09）。
-MAX_YAW_RAD_S = .8
-MIN_SPEED_MPS, SPEED_CEILING_MPS = .2, 1.2    # --max-speedで指定できる範囲（0.2未満は歩き出さない）
+# 走行速度（CLIでは変更しない）。前進0.6 m/s。旋回はGO2をリモコンで操作したときの約1.5 rad/sに合わせる。
+# Nav2（DWB・velocity_smoother・behavior）の巡航速度・旋回速度に使う。GO2移動変換では上限で切らない。
+MAX_LINEAR_MPS = .6
+MAX_YAW_RAD_S = 1.5
 # GO2はこれより遅い前進指令では歩き出さない（2026-12-09実機：0.12〜0.14 m/sの指令が30秒続いても
 # 10 cm未満しか進まず、Nav2が「Failed to make progress」。0.23 m/sでは走行できていた）。推定値。
 MIN_WALK_MPS = .2
@@ -15,14 +15,6 @@ MIN_TURN_RAD_S = .3
 TURN_FLOOR_FROM_RAD_S = .05
 
 
-def checked_speed(value):
-    """--max-speedの値を検査して返す。範囲外・非数は走行させない。"""
-    value = float(value)
-    if not math.isfinite(value) or not MIN_SPEED_MPS <= value <= SPEED_CEILING_MPS:
-        raise ValueError(f'前進速度は{MIN_SPEED_MPS}〜{SPEED_CEILING_MPS} m/sで指定してください: {value}')
-    return value
-
-
 def scaled_velocity(velocity, hold, speed_scale):
     """人の通過待ち（hold）では止め、人以外の障害物の手前ではspeed_scaleで前進だけ減速する。"""
     if velocity is None or hold:
@@ -31,27 +23,25 @@ def scaled_velocity(velocity, hold, speed_scale):
     return (velocity[0] * min(1., max(0., scale)), velocity[1])
 
 
-def walk_floor(velocity, max_linear, max_yaw=MAX_YAW_RAD_S):
+def walk_floor(velocity):
     """GO2が反応しない遅い指令を、動き出す最低速度へ持ち上げる。
 
-    前進がWALK_FLOOR_FROM_MPS以上でMIN_WALK_MPS未満ならMIN_WALK_MPS（max_linear以下）へ。
+    前進がWALK_FLOOR_FROM_MPS以上でMIN_WALK_MPS未満ならMIN_WALK_MPSへ。
     その場旋回（前進がWALK_FLOOR_FROM_MPS未満）で旋回がTURN_FLOOR_FROM_RAD_S以上MIN_TURN_RAD_S未満なら、
-    同じ向きのMIN_TURN_RAD_S（max_yaw以下）へ。前進中の小さな向きの修正は変えない。
+    同じ向きのMIN_TURN_RAD_Sへ。前進中の小さな向きの修正は変えない。
     """
     if velocity is None:
         return None
     x, z = velocity
-    floor = min(MIN_WALK_MPS, max_linear)
-    if WALK_FLOOR_FROM_MPS <= x < floor:
-        x = floor
-    turn_floor = min(MIN_TURN_RAD_S, max_yaw)
-    if abs(x) < WALK_FLOOR_FROM_MPS and TURN_FLOOR_FROM_RAD_S <= abs(z) < turn_floor:
-        z = math.copysign(turn_floor, z)
+    if WALK_FLOOR_FROM_MPS <= x < MIN_WALK_MPS:
+        x = MIN_WALK_MPS
+    if abs(x) < WALK_FLOOR_FROM_MPS and TURN_FLOOR_FROM_RAD_S <= abs(z) < MIN_TURN_RAD_S:
+        z = math.copysign(MIN_TURN_RAD_S, z)
     return (x, z)
 
 
-def allowed_velocity(now, command, command_time, state_time, scan_time, active_time, active,
-                     max_linear=MAX_LINEAR_MPS, max_yaw=MAX_YAW_RAD_S):
+def allowed_velocity(now, command, command_time, state_time, scan_time, active_time, active):
+    """新しく有効なNav2の指令の(前進, 旋回)。速度の上限では切らない（速さはNav2の設定で決まる）。"""
     if not active or any(not math.isfinite(v) for v in command):
         return None
     if any(not 0 <= now - stamp <= limit for stamp, limit in ((command_time, .3), (state_time, .5), (scan_time, .5), (active_time, .5))):
@@ -60,7 +50,7 @@ def allowed_velocity(now, command, command_time, state_time, scan_time, active_t
     x, y, z, ax, ay, az = command
     if any(abs(v) > 1e-6 for v in (y, z, ax, ay)):
         return None
-    return (max(-max_linear, min(max_linear, x)), max(-max_yaw, min(max_yaw, az)))
+    return (x, az)
 
 
 def route_length(points):

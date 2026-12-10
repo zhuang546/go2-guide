@@ -80,7 +80,9 @@ navigation/
 2. 校正（CameraInfoのK、または`calibration_file`）・カメラ/LiDARのTF・受信から`cloud_timeout`秒以内の
    `cloud`が揃ったときだけ、点群を`base_link`へ変換して床・高すぎる点・遠方・自分の体を除き、
    画像へ投影して各物体に距離と方位を加えます。距離の求め方（カメラとLiDARの融合）：
-   - 枠の端は背景が多いので、枠の中央（横`fusion_box_width`、縦`fusion_box_height`の割合）に入る点だけを使う。
+   - セグメンテーションのモデル（既定`yolo11n-seg.pt`）では、物体の輪郭（マスク）上に投影された点だけを使う
+     （枠内でも背景・手前の別物体の点は使わない）。各物体に`segmented`（マスクを使ったか）を付ける。
+   - 検出だけのモデル（`*.pt`）では、枠の端は背景が多いので、枠の中央（横`fusion_box_width`、縦`fusion_box_height`の割合）に入る点だけを使う。
    - 点を距離で群に分け（`fusion_cluster_gap`以上離れたら別の群。人と後ろの壁を分ける）、
      `fusion_min_points`以上ある最も近い群の距離・方位の**中央値**を使う（最近点1つや平均は雑音・背景に弱い）。
    - 点群は画像の時刻（−`image_latency`）に最も近いものを選び、`fusion_sync_tolerance`秒以内でなければ使わない。
@@ -102,11 +104,11 @@ navigation/
 - 前方の通路に人がいれば`/navigation/hold`をtrueにし、`/navigation/guide_event`へ`MOVING_OBSTACLE`を出します。
   `go2_velocity_bridge.py`はholdの間Go2を停止させます（Nav2のgoalは残るので、再開時は続きから進みます）。
   人が`clear_time`秒いなくなればholdをfalseにして`PATH_CLEAR`を出します。
-- 停止距離`stop_distance`（既定0.3 m）は機体の**前端**からの空きです。LiDARの距離はbase_link基準なので、
-  `front_offset`（base_linkから前端まで、既定0.35 m）を引いて比べます（LiDAR距離0.65 m以内で停止）。
-- 距離が分かる人はLiDAR距離（前端から`stop_distance`以内、左右`corridor_half_width`以内）で判定します。
+- 停止距離`stop_distance`（perception.yamlで0.65 m）は機体の**前端**からの空きです。LiDARの距離はbase_link基準なので、
+  `front_offset`（base_linkから前端まで、既定0.35 m）を引いて比べます（base_linkからのLiDAR距離1.0 m以内で停止）。
+- 停止に使うのは、カメラとLiDARを対応付けて距離が求まった人だけです（前端から`stop_distance`以内、左右`corridor_half_width`以内、
+  かつ枠の中心が画像中央の`center_fraction`以内）。画像だけの人や、LiDARの前方距離だけ（人以外の物体かもしれない）では止まりません。
   通路上の最も近い人の距離は直近`person_distance_frames`回（既定3）の中央値を使い、1フレームだけの外れ値で止まらないようにします。
-  未校正のときは画像中央付近の大きな枠で判定し、LiDARの前方距離から求めた前端の空きが`stop_distance`より大きければ採用しません。
 - 人以外（YOLOが知らない箱も含む）はNav2のcostmapが迂回します。turn_guideが推定した迂回の原因地点
   （`navigation_state.detour_obstacle`）に`static_announce_distance`以内まで近づき、近くに人がいなければ
   `STATIC_OBSTACLE`を1回出します。costmapから占有が消えた地点（人が去った等）は通知しません。
@@ -145,7 +147,9 @@ Nav2の経路はおよそ1 Hzで再計画されるため、障害物を迂回す
   `header.frame_id`はx右・y下・z前のoptical frameにします。
   既存のROSカメラドライバー、または追加した`go2_camera`（公式SDK2の任意依存）を使えます。
   未校正モードは画像収集専用です。実機の校正値・センサーTFは別途確認してください。
-- **カメラとLiDARの融合の校正（実機が必要）**：校正がないと融合は自動で止まり、人の距離はLiDARの前方距離で代用します。
+- **カメラとLiDARの融合の校正（実機が必要）**：既定では代用値を使います。内部パラメーターは別のGo2で求めた値
+  （`config/go2_front_camera_720.yaml`）、取付位置はUnitree公式URDFの値（`config/go2_field.yaml`の`camera_*`）です。
+  この機体での実測ではないので、校正できたら置き換えます。`calibration_file:=`（空）で融合を止めると、人では停止しません。
   1. 内部パラメーター：チェッカーボードを映して`ros2 run camera_calibration cameracalibrator`等でK/Dを求め、
      ROS camera_calibration形式のYAMLを`calibration_file`に指定する（640x360配信でも縦横比が同じなら自動で換算）。
   2. 外部パラメーター：`base_link`→カメラのoptical frameのstatic TFを、取付位置の実測値（x, y, z, roll, pitch, yaw）で配信する。
@@ -240,7 +244,7 @@ ros2 run go2_perception build_map ~/maps/classroom.pcd ~/maps/classroom --floor-
 # → ~/maps/classroom.pgm と ~/maps/classroom.yaml（Nav2のmap引数に渡す）
 ```
 
-初回のYOLO起動時は、モデルの重み（`yolo11n.pt`）をインターネットから取得します。
+初回のYOLO起動時は、モデルの重み（`yolo11n-seg.pt`）をインターネットから取得します。
 
 ## パラメーター
 
@@ -249,7 +253,7 @@ ros2 run go2_perception build_map ~/maps/classroom.pcd ~/maps/classroom --floor-
 | ノード | 名前 | 既定値 | 意味 |
 |---|---|---|---|
 | object_detector | `base_frame` | `base_link` | 距離・方位の基準座標系 |
-| | `model` | `yolo11n.pt` | Ultralyticsのモデル |
+| | `model` | `yolo11n-seg.pt` | Ultralyticsのモデル（セグメンテーション） |
 | | `confidence` | 0.5 | YOLOの信頼度の下限 |
 | | `labels` | person, chair ほか | 通知するCOCOクラス名 |
 | | `max_rate` | 5.0 | 推論の最大回数/秒 |

@@ -64,8 +64,8 @@ RUN uv venv --python /usr/bin/python3 --system-site-packages /opt/go2venv \
 
 # YOLOの重み（実行時にネットワークがなくても使えるように）
 RUN mkdir -p /opt/go2 && cd /opt/go2 \
- && YOLO_CONFIG_DIR=/tmp/ultralytics /opt/go2venv/bin/python -c "from ultralytics import YOLO; YOLO('yolo11n.pt')" \
- && test -s /opt/go2/yolo11n.pt
+ && YOLO_CONFIG_DIR=/tmp/ultralytics /opt/go2venv/bin/python -c "from ultralytics import YOLO; YOLO('yolo11n-seg.pt')" \
+ && test -s /opt/go2/yolo11n-seg.pt
 
 # env_go2.sh가 읽는 경로（컨테이너용）
 ENV UNITREE_ROS2_DIR=/opt/unitree_ros2 \

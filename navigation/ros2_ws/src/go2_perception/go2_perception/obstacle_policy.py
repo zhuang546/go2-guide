@@ -2,6 +2,8 @@
 
 判定の規則：
 - dynamic_labels（既定はperson）の物体が前方の通路を塞いでいれば停止（hold）し、MOVING_OBSTACLEを出す。
+  停止に使うのは、カメラ（YOLOの人の領域）とLiDARの点を対応付けて距離が求まった人だけ。
+  画像だけ、またはLiDARの前方距離だけでは停止しない（別の物体が近いだけで止まらないため）。
 - 塞ぐ物体がclear_time秒いなくなれば再開し、PATH_CLEARを出す。
 - それ以外の障害物（YOLOが知らない箱も含む）はNav2のcostmapが迂回する。
   turn_guideが推定した迂回の原因地点にstatic_announce_distance以内まで近づいたら、
@@ -23,14 +25,13 @@ SLOW_DOWN = "SLOW_DOWN"
 
 @dataclass(frozen=True)
 class GuardConfig:
-    # 停止判定。距離が分かる物体はLiDAR距離、分からない物体は画像上の位置と大きさで判定する。
+    # 停止判定。カメラとLiDARを対応付けて距離が求まった人だけで判定する（画像だけの人では止まらない）。
     # 距離は機体の前端からの空き（base_linkからの距離 − front_offset）。LiDARは機体（self_box、
     # base_linkから前方0.4 mまで）を除いて測るので、base_link基準の0.3 mは観測できない。
     stop_distance: float = 0.3          # 前端からこれより近い前方の人で停止[m]
     front_offset: float = 0.35          # base_linkから機体前端まで[m]（Go2の全長約0.70 m）
     corridor_half_width: float = 0.6    # 通路とみなす左右の半幅[m]
-    center_fraction: float = 0.5        # 画像中央のこの割合（幅）に枠の中心がある人を通路上とみなす
-    min_height_ratio: float = 0.35      # 枠の高さが画像高さのこの割合以上なら近いとみなす（未校正時）
+    center_fraction: float = 0.5        # 画像中央のこの割合（幅）に枠の中心がある人だけを停止の対象にする
     # 静的障害物の通知を控える「近くの人」の判定（停止判定より広い）。
     visible_center_fraction: float = 0.8
     visible_height_ratio: float = 0.2
@@ -66,12 +67,16 @@ def in_corridor(obj, width, height, center_fraction, min_height_ratio,
 def person_ahead_distance(detections, labels, config):
     """LiDAR距離が付いた（カメラと融合できた）人のうち、通路上で最も近い前方距離[m]（base_link基準）。
 
-    通路は左右corridor_half_width以内・前方。該当がなければNone。
+    通路は左右corridor_half_width以内・前方で、かつ枠の中心が画像中央のcenter_fraction以内。
+    該当がなければNone。
     """
+    width = detections.get("width") or 0
     best = None
     for obj in detections.get("objects", []):
-        distance, bearing = obj.get("distance_m"), obj.get("bearing_deg")
-        if obj.get("label") not in labels or distance is None or bearing is None:
+        distance, bearing, box = obj.get("distance_m"), obj.get("bearing_deg"), obj.get("bbox")
+        if (obj.get("label") not in labels or distance is None or bearing is None
+                or width <= 0 or not box or len(box) != 4
+                or abs((box[0] + box[2]) / 2.0 - width / 2.0) > config.center_fraction * width / 2.0):
             continue
         ahead, lateral = distance * cos(radians(bearing)), distance * sin(radians(bearing))
         if ahead >= 0.0 and abs(lateral) <= config.corridor_half_width:
@@ -79,33 +84,21 @@ def person_ahead_distance(detections, labels, config):
     return best
 
 
-def assess(detections, labels, lidar_front_m, config, person_distance=None):
+def assess(detections, labels, config, person_distance=None):
     """検出JSON（detections）から(blocking, nearby)を返す。
 
-    blocking：停止すべき人がいる。
-    - LiDAR距離が付いた人は、その距離（person_distanceがあれば数フレームの中央値で平滑化した値）で判定する。
-    - 画像だけで判定した人（未校正のカメラでは常にこちら）は、LiDARの前方距離から機体前端までの空き
-      （lidar_front_m − front_offset）がstop_distanceより大きい場合は採用しない（遠くの人で止まらないため）。
-      lidar_front_mがNone（観測不足・未受信）なら画像の判定を採用する（止まる側に倒す）。
+    blocking：停止すべき人がいる。person_distance（person_ahead_distanceを数フレームの中央値で
+    平滑化した、カメラとLiDARを対応付けた人の前方距離）だけで判定する。距離のない人では止まらない。
     nearby：静的障害物の通知を控えるべき人がいる。
     """
     width, height = detections.get("width") or 0, detections.get("height") or 0
-    blocking = nearby = False
-    if person_distance is not None and person_distance - config.front_offset <= config.stop_distance:
-        blocking = True
+    blocking = person_distance is not None and person_distance - config.front_offset <= config.stop_distance
+    nearby = False
     for obj in detections.get("objects", []):
         if obj.get("label") not in labels:
             continue
-        camera_only = obj.get("distance_m") is None
-        if camera_only and (width <= 0 or height <= 0 or len(obj.get("bbox") or []) != 4):
+        if obj.get("distance_m") is None and (width <= 0 or height <= 0 or len(obj.get("bbox") or []) != 4):
             continue
-        if person_distance is not None and not camera_only:
-            pass  # 距離の付いた人は平滑化した距離で判定済み
-        elif in_corridor(obj, width, height, config.center_fraction, config.min_height_ratio,
-                         config.stop_distance, config.corridor_half_width, config.front_offset):
-            if (not camera_only or lidar_front_m is None
-                    or lidar_front_m - config.front_offset <= config.stop_distance):
-                blocking = True
         if in_corridor(obj, width, height, config.visible_center_fraction,
                        config.visible_height_ratio, config.static_announce_distance + 1.0,
                        config.corridor_half_width * 2.0):

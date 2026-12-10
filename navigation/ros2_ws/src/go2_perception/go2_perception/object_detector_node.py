@@ -91,7 +91,7 @@ class ObjectDetector(Node):
         self._front_angle = radians(param("front_angle_deg", 35.0))
         self._gate = AnnouncementGate(param("cooldown", 10.0))
         # 初回はモデルの重みをインターネットから取得する。
-        self._model = YOLO(param("model", "yolo11n.pt"))
+        self._model = YOLO(param("model", "yolo11n-seg.pt"))
 
         self._info = None
         self._cloud, self._cloud_received = None, float("-inf")
@@ -214,6 +214,9 @@ class ObjectDetector(Node):
         boxes = result.boxes
         found = [(box, result.names[int(cls)], float(score)) for box, cls, score in
                  zip(boxes.xyxy.tolist(), boxes.cls.tolist(), boxes.conf.tolist())]
+        # セグメンテーションのモデル（*-seg.pt）なら物体の輪郭（元画像の画素座標）。検出だけのモデルはNone。
+        masks = getattr(result, "masks", None)
+        segments = masks.xy if masks is not None else [None] * len(found)
         objects = [{"label": label, "confidence": round(score, 2),
                     "bbox": [round(float(v), 1) for v in box]} for box, label, score in found]
         fusion = self._fusion(message, model)
@@ -221,11 +224,16 @@ class ObjectDetector(Node):
         if fusion is not None:
             k, rotation, translation, points, cloud = fusion
             measurements = []
-            for obj, (box, label, score) in zip(objects, found):
+            for obj, (box, label, score), segment in zip(objects, found, segments):
+                mask = None
+                if segment is not None and len(segment) >= 3:
+                    mask = np.zeros(image.shape[:2], dtype=np.uint8)
+                    cv2.fillPoly(mask, [np.round(segment).astype(np.int32)], 1)
+                    mask = mask.astype(bool)
                 distance, bearing, count = measure_box(
                     box, k.ravel(), rotation, points, translation, shrink=self._box_shrink,
-                    min_points=self._min_points, gap=self._cluster_gap)
-                obj.update(distance_valid=distance is not None, lidar_points=count)
+                    min_points=self._min_points, gap=self._cluster_gap, mask=mask)
+                obj.update(distance_valid=distance is not None, lidar_points=count, segmented=mask is not None)
                 if distance is None:
                     continue
                 event = make_event(label, score, distance, bearing)

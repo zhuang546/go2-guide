@@ -5,7 +5,7 @@
 #   bash scripts/setup_once.sh --no-apt   # aptは確認だけ（sudoを使わない）
 # 行うこと：aptパッケージ → unitree_ros2 → navigation/.venv と依存 → 各自の設定（NIC）
 #           → interaction/go2_voice/.env の確認 → YOLOの重み → ビルド → 日本語の案内音声
-# 終わったら：bash scripts/run_guide.sh D10 F03 --speed 0.3
+# 終わったら：bash scripts/run_guide.sh D10 F03
 set -eo pipefail
 
 assume_yes=0
@@ -163,13 +163,13 @@ for key in UNITREE_AES_128_KEY OPENROUTER_API_KEY; do
     fi
 done
 
-step "7/8 YOLOの重み（yolo11n.pt）"
-if [[ -f "$repo/yolo11n.pt" ]]; then
-    note "既存: $repo/yolo11n.pt"
+step "7/8 YOLOの重み（yolo11n-seg.pt）"
+if [[ -f "$repo/yolo11n-seg.pt" ]]; then
+    note "既存: $repo/yolo11n-seg.pt"
 else
-    (cd "$repo" && "$venv/bin/python" -c "from ultralytics import YOLO; YOLO('yolo11n.pt')") \
-        && note "ダウンロードしました: $repo/yolo11n.pt" \
-        || warn "yolo11n.ptをダウンロードできませんでした（初回実行時に再試行されます。ネットワークを確認）"
+    (cd "$repo" && "$venv/bin/python" -c "from ultralytics import YOLO; YOLO('yolo11n-seg.pt')") \
+        && note "ダウンロードしました: $repo/yolo11n-seg.pt" \
+        || warn "yolo11n-seg.ptをダウンロードできませんでした（初回実行時に再試行されます。ネットワークを確認）"
 fi
 
 step "8/8 ビルドと日本語の案内音声"
@@ -203,6 +203,6 @@ cat <<'EOF'
 次の手順:
   1. Go2と有線で接続する（Parallels: bash scripts/go2_connect_parallels.sh <NIC名>）
   2. Go2の基準点を出発マットの中心に置き、向きを合わせて止める（既定は図の右向き=0度）
-  3. bash scripts/run_guide.sh D10 F03 --speed 0.3
+  3. bash scripts/run_guide.sh D10 F03
      まず --plan-only で経路計算だけ試すと安全です。同じ端末で続けて使う場合は source scripts/env_go2.sh
 EOF
