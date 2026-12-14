@@ -39,7 +39,7 @@ need_docker() {
 
 need_image() {
     docker image inspect "$IMAGE" >/dev/null 2>&1 \
-        || fail "이미지 $IMAGE 가 없습니다。먼저 bash scripts/classroom/3_build_image.sh 를 실행해 주세요。"
+        || fail "이미지 $IMAGE 가 없습니다。미리 빌드한 파일이 있으면 docker load -i <파일>.tar.gz、없으면 bash scripts/classroom/3_build_image.sh 를 실행해 주세요（README 3번）。"
 }
 
 # 컨테이너 실행 옵션을 DOCKER_ARGS 배열에 만든다。$1=컨테이너 이름、$2=NIC
