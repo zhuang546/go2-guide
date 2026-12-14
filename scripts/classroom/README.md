@@ -23,7 +23,7 @@ ROS 2 Humble은 Ubuntu 22.04용만 있어서 24.04 머신에는 직접 설치할
 | 0 | 레포 clone과 `.env` 작성 | 처음 1번 (이미 함) | — |
 | 1 | `bash scripts/classroom/1_install_docker.sh` → **로그아웃·로그인** | 처음 1번 | 필요 |
 | 2 | `bash scripts/classroom/2_setup_nic.sh` | 처음 1번 (LAN 어댑터를 바꾸면 다시) | 필요 |
-| 3 | `bash scripts/classroom/3_build_image.sh` | 처음 1번 (`Dockerfile`이나 `requirements.lock`이 바뀌면 다시) | 불필요 |
+| 3 | `docker load -i <외장 SSD>/go2-guide-humble-amd64.tar.gz` (미리 빌드한 이미지)<br>또는 `bash scripts/classroom/3_build_image.sh` (그 자리에서 빌드) | 처음 1번 (`Dockerfile`이나 `requirements.lock`이 바뀌면 다시) | 불필요 |
 | 4 | `bash scripts/classroom/4_run_guide.sh <출발> <도착> [옵션]` | **시연할 때마다** | 불필요 |
 
 모든 명령은 머신에서 연 터미널(컨테이너 밖)의 레포 폴더에서 실행합니다. 컨테이너는 4번과 `shell.sh`가 알아서 띄우고 끝나면 지웁니다.
@@ -64,12 +64,26 @@ ping -c 3 192.168.123.161      # Go2가 응답하면 OK
   - 지금 인터넷에 쓰이는 NIC(머신 본체의 유선 랜 등)면 경고하고, `YES`를 직접 입력해야 진행합니다. 바꾸면 그 NIC의 인터넷이 끊기기 때문입니다. `--yes`로 실행하면 이 경우 진행하지 않습니다.
 - 되돌리려면 `sudo nmcli connection delete go2-lan`을 실행합니다.
 
-### 3) 이미지 만들기 (10~20분, 인터넷 필요)
+### 3) 이미지 준비
+4번은 `go2-guide:humble`이라는 이름의 이미지를 씁니다. 아래 A나 B 중 하나로 준비합니다.
+레포 코드는 이미지에 넣지 않으므로, `git pull`로 코드만 바뀐 경우에는 다시 준비할 필요가 없습니다.
+
+#### A. 미리 빌드한 이미지 불러오기 (권장, 몇 분, 인터넷 불필요)
+맥북에서 amd64용으로 빌드해 `docker save`한 파일(아래 "미리 빌드해 가져가는 방법")을 외장 SSD로 가져와 불러옵니다.
+```bash
+df -h ~                                                            # 여유 공간 확인 (파일 크기의 3배 정도 권장)
+cp /media/$USER/<SSD 이름>/go2-guide-humble-amd64.tar.gz ~/          # SSD에서 바로 불러와도 되지만, 복사하면 SSD를 빨리 뺄 수 있음
+docker load -i ~/go2-guide-humble-amd64.tar.gz                     # gzip 압축 파일도 그대로 불러옴
+docker image inspect go2-guide:humble --format '{{.Os}}/{{.Architecture}}'   # linux/amd64 이면 OK
+```
+- `Loaded image: go2-guide:humble`이 나오면 성공입니다. 다른 이름으로 나오면 `docker tag <나온 이름> go2-guide:humble`로 이름을 맞춥니다.
+- `linux/arm64`가 나오면 맥북에서 `--platform linux/amd64` 없이 빌드한 이미지입니다. 이 머신에서는 실행되지 않으므로 B로 빌드합니다.
+- 불러온 뒤 복사한 파일은 지워도 됩니다: `rm ~/go2-guide-humble-amd64.tar.gz`
+
+#### B. 이 머신에서 빌드하기 (10~20분, 인터넷 필요, A가 안 될 때의 예비안)
 ```bash
 bash scripts/classroom/3_build_image.sh
 ```
-- `go2-guide:humble` 이미지를 만듭니다.
-- 레포 코드는 이미지에 넣지 않으므로, `git pull`로 코드만 바뀐 경우에는 다시 만들 필요가 없습니다.
 
 ### 4) 실행 (매번)
 ```bash
@@ -119,4 +133,15 @@ bash scripts/classroom/4_run_guide.sh G07 G03               # 실제 주행 (리
 - **이 머신에 직접 만든 것들은 컨테이너가 쓰지 않습니다.** `setup_once.sh`로 만든 `navigation/.venv`와 `navigation/ros2_ws/build`, `navigation/ros2_ws/install`이 해당합니다. 지우지 않아도 됩니다.
 - **버전을 바꿀 때 (맥북에서):** 동작을 확인한 뒤 다음 순서로 진행합니다.
   1. `uv pip freeze --python navigation/.venv/bin/python`의 결과로 `requirements.lock`을 갱신합니다. 맨 위 설명에 적힌 제외 항목은 빼고 넣습니다.
-  2. 수업용 머신에서 3번을 다시 실행합니다.
+  2. 아래 "미리 빌드해 가져가는 방법"으로 이미지를 다시 만들거나, 수업용 머신에서 3번 B를 다시 실행합니다.
+- **미리 빌드해 가져가는 방법 (맥북, Apple Silicon):** 맥북은 arm64라서 그냥 빌드하면 수업용 머신(x86_64)에서 실행되지 않습니다(`exec format error`). 반드시 `--platform linux/amd64`로 빌드합니다. 에뮬레이션이라 오래 걸리고(1~3시간), 디스크가 30GB 이상 비어 있어야 합니다.
+  ```bash
+  docker buildx build --platform linux/amd64 -t go2-guide:humble --load \
+    -f scripts/classroom/Dockerfile scripts/classroom
+  docker image inspect go2-guide:humble --format '{{.Os}}/{{.Architecture}}'   # linux/amd64 확인
+  docker run --rm --platform linux/amd64 go2-guide:humble bash -c \
+    'source /opt/ros/humble/setup.bash && /opt/go2venv/bin/python -c "import rclpy, torch, ultralytics" && ls -l /opt/go2/yolo11n-seg.pt'
+  docker save go2-guide:humble | gzip > go2-guide-humble-amd64.tar.gz
+  ```
+  - 외장 SSD는 **exFAT 또는 ext4**로 포맷합니다. FAT32는 4GB가 넘는 파일을 담을 수 없습니다.
+  - 맥북에서 확인할 수 있는 것은 설치와 import까지입니다. RViz, Go2 연결, 속도는 수업용 머신에서 4번(`--dry-run`, `--plan-only`)으로 확인합니다.

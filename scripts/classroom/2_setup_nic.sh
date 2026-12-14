@@ -93,7 +93,7 @@ if sudo nmcli connection up "$profile"; then
     say "설정했습니다:"
     ip -br addr show dev "$nic"
     if ping -c 2 -W 1 192.168.123.161 >/dev/null 2>&1; then
-        say "Go2（192.168.123.161）가 응답합니다。다음: bash scripts/classroom/3_build_image.sh"
+        say "Go2（192.168.123.161）가 응답합니다。다음: 이미지 준비（docker load -i <SSD의 이미지 파일> 또는 bash scripts/classroom/3_build_image.sh、README 3번）"
     else
         say "Go2가 응답하지 않습니다。Go2 전원과 LAN 케이블을 확인해 주세요（설정은 저장되었습니다）。"
     fi
