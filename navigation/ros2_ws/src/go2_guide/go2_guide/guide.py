@@ -1,14 +1,17 @@
-"""Go2案内ロボットの統合起動。出発マットと目的地マットを指定すると、1つのコマンドで次をまとめて起動する。
+"""Go2案内ロボットの統合起動。出発マットを指定すると、1つのコマンドで次をまとめて起動する。
 
 - 経路生成・走行（go2_mat_navigation）：LiDAR TF・Scan・Odometry TF、初期位置、Nav2、GO2移動変換
 - 障害物（go2_perception）：カメラ・YOLO、人の前での一時停止、人以外の障害物の手前での減速、進行方向の判定
 - 表示：RViz（地図・経路・LiDAR・YOLO映像・「直進」「左折」などの日本語の案内バナー）
 - 音声：進行方向・障害物・到着の日本語の案内をGo2のスピーカーで読み上げ（WebRTCは1接続）
+- 音声対話（目的地を付けない場合）：画面でマイクを有効にして「Hey Jarvis」と呼びかけ、行き先を話して確認すると案内を始める。
+  到着後は待機に戻る。行き先の名前とマットは integration/guide_places.json。
 
 例:
-  ros2 run go2_guide guide D10 F03                  # D10の中心・図の右向き(0度)から出発しF03へ
+  ros2 run go2_guide guide D10                      # D10で待機し、行き先は音声対話で決める（全体の流れのデモ）
+  ros2 run go2_guide guide D10 --plan-only          # 同じ流れで経路計算だけ（機体は動かない）
+  ros2 run go2_guide guide D10 F03                  # 対話なし。D10の中心・図の右向き(0度)から出発しF03へ
   ros2 run go2_guide guide D10 F03 --start-yaw 90   # 出発時に図の上向き
-  ros2 run go2_guide guide D10 F03 --plan-only      # 経路計算だけ（機体は動かない）
 
 走行速度はCLIでは指定しない（go2_mat_navigation/motion_guard.pyのMAX_LINEAR_MPS・MAX_YAW_RAD_S）。
 終了はCtrl+C（停止・取消してから全プロセスを終了する）。リモコンで停止できる人を必ず配置すること。
@@ -25,12 +28,16 @@ def parser():
     p = argparse.ArgumentParser(prog="ros2 run go2_guide guide", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("start", help="出発するマット番号（例 D10）。Go2の基準点をこのマットの中心に置いて止めておく")
-    p.add_argument("goal", help="目的地のマット番号（例 F03）")
+    p.add_argument("goal", nargs="?",
+                   help="目的地のマット番号（例 F03）。省略すると待機し、行き先を音声対話で決める"
+                        "（--voice noneでは端末に入力）")
     p.add_argument("--start-yaw", type=float, default=0.0,
                    help="出発時のGo2の向き[度]。0=図の右、90=図の上、180=図の左（既定0）")
     p.add_argument("--plan-only", action="store_true", help="経路計算・表示だけ行い、機体は動かさない")
     p.add_argument("--voice", choices=("go2", "local", "none"), default="go2",
-                   help="案内の読み上げ先（go2=Go2スピーカー、local=PC、none=読み上げない）")
+                   help="案内の読み上げ先（go2=Go2スピーカー、local=PC。音声対話では対話の画面で再生、none=読み上げない）")
+    p.add_argument("--dialogue-port", type=int, default=8765,
+                   help="音声対話の画面（http://127.0.0.1:このポート）のポート（既定8765）")
     p.add_argument("--no-rviz", action="store_true", help="RVizを開かない")
     p.add_argument("--camera", choices=("gst", "sdk2", "none"), default="gst",
                    help="カメラ映像の取得方法（probe_go2_camera.shの推奨。none=既存の/camera/image_raw）")
@@ -52,6 +59,8 @@ def build_command(args, repo, python):
 
     registry = DestinationRegistry(CONFIG)
     for label, name in (("出発", args.start), ("目的地", args.goal)):
+        if name is None:
+            continue
         if name not in registry.destinations:
             raise ValueError(f"{label}のマット番号「{name}」は登録されていません"
                              "（例 D10。一覧: python3 mat_navigate.py --list）")
@@ -59,8 +68,13 @@ def build_command(args, repo, python):
         raise ValueError("出発と目的地が同じです")
     command = [python, "-u", str(mat_dir(repo) / "mat_navigate.py"),
                "--initial-mat", args.start, "--initial-yaw-deg", str(args.start_yaw),
-               "--initial-position-verified", "--goal", args.goal,
+               "--initial-position-verified",
                "--with-perception", "--camera", args.camera, "--ready-timeout", str(args.ready_timeout)]
+    if args.goal is not None:
+        command += ["--goal", args.goal]
+    elif args.voice != "none":
+        # 目的地なしの待機：行き先は音声対話で決め、走行中の案内も同じプログラムが読み上げる。
+        command += ["--dialogue", "--dialogue-port", str(args.dialogue_port)]
     if args.network_interface:
         command += ["--network-interface", args.network_interface]
     if not args.no_rviz:
@@ -75,10 +89,17 @@ def build_command(args, repo, python):
 
 
 def check_voice(args, repo):
-    """読み上げに必要な音声ファイルと接続設定を、ロボットを動かす前に確認する。"""
+    """読み上げ・音声対話に必要な音声ファイル・キー・接続設定を、ロボットを動かす前に確認する。"""
     if args.voice == "none":
         return
     import_paths(repo)
+    if args.goal is None:
+        from integration.guide_session import problems
+        found = problems(args.voice)
+        if found:
+            raise ValueError("音声対話を始められません。\n  " + "\n  ".join(found)
+                             + "\n対話を使わず端末で目的地を入力する場合は --voice none")
+        return
     from integration.guide_voice import missing_audio
     missing = missing_audio()
     if missing:
@@ -107,8 +128,12 @@ def main(argv=None):
     import_paths(repo)
     from motion_guard import MAX_LINEAR_MPS as speed, MAX_YAW_RAD_S as turn
     mode = "経路計算のみ（機体は動きません）" if args.plan_only else "実機走行"
-    print(f"Go2案内: {args.start}（向き{args.start_yaw:g}度）→ {args.goal}、前進 {speed:g} m/s・旋回 {turn:g} rad/s、{mode}\n"
+    goal = args.goal or ("音声対話で決める" if args.voice != "none" else "端末に入力")
+    print(f"Go2案内: {args.start}（向き{args.start_yaw:g}度）→ {goal}、前進 {speed:g} m/s・旋回 {turn:g} rad/s、{mode}\n"
           f"  音声: {args.voice}、RViz: {'なし' if args.no_rviz else 'あり'}、カメラ: {args.camera}", flush=True)
+    if args.goal is None and args.voice != "none":
+        print(f"  音声対話の画面: http://127.0.0.1:{args.dialogue_port} （準備ができたらChromeかEdgeで開き、"
+              "「マイクを有効にする」を押す）", flush=True)
     if speed > 0.5:
         print(f"  注意: {speed:g} m/sは速く、障害物の手前の減速（前端から0.8 m）や人の前の停止（0.65 m）が間に合わない場合があります。"
               "広い場所で、リモコンですぐ止められる状態で走らせてください。", flush=True)

@@ -8,6 +8,10 @@ Go2とのWebRTC接続は音声をsendrecvで交渉しているので、接続後
 
 トラックは接続中ずっと20msごとにフレームを出し、案内がない間は無音を送る
 （送信を止めたり時刻印を巻き戻したりしないので、Go2側の受信が乱れない）。
+
+2026-12-16の実機（有線、同じ接続でGo2のマイクを録音して測定）：接続は約0.6秒。音が出始めるのは
+送信開始の0.4〜0.8秒後で、送り終えた後もその分だけ鳴り続ける。接続の1.5秒後に送った音は先頭の
+約0.4秒が欠け、5秒後以降は欠けなかった（接続直後の音声は捨てられる）。
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import fractions
+import io
 import time
 import wave
 from pathlib import Path
@@ -41,6 +46,25 @@ def load_pcm(path: Path, rate: int = RATE) -> np.ndarray:
     return np.clip(np.round(data), -32768, 32767).astype(np.int16)
 
 
+def decode_audio(data: bytes, rate: int = RATE) -> np.ndarray:
+    """MP3などの音声データ（TTSの出力）を、rate[Hz]・モノラルのint16配列にする。PyAVは実行時だけ読み込む。"""
+    import av
+    from av.audio.resampler import AudioResampler
+
+    resampler = AudioResampler(format="s16", layout="mono", rate=rate)
+    chunks = []
+    try:
+        with av.open(io.BytesIO(data)) as container:
+            for frame in container.decode(audio=0):
+                chunks += [converted.to_ndarray().reshape(-1) for converted in resampler.resample(frame)]
+            chunks += [converted.to_ndarray().reshape(-1) for converted in resampler.resample(None)]
+    except (av.FFmpegError, IndexError) as exc:
+        raise ValueError(f"音声データを読めません（{type(exc).__name__}）") from exc
+    if not chunks:
+        raise ValueError("音声データが空です")
+    return np.concatenate(chunks).astype(np.int16)
+
+
 def make_track():
     """aiortcの音声トラック（PcmQueueTrack）を作る。aiortc・avは実行時だけ読み込む。"""
     from aiortc.mediastreams import MediaStreamTrack
@@ -58,6 +82,10 @@ def make_track():
 
         def queue(self, samples: np.ndarray) -> None:
             self.buffer = np.concatenate([self.buffer, samples])
+
+        def clear(self) -> None:
+            """まだ送っていない音声を捨てる（読み上げの途中で止める）。"""
+            self.buffer = np.zeros(0, dtype=np.int16)
 
         @property
         def remaining(self) -> int:
@@ -149,14 +177,22 @@ class Go2StreamSink:
             raise RuntimeError("Go2への音声の送信が止まっています")
 
     async def play(self, path: Path) -> None:
-        self.check()
         samples = self.pcm.get(path.stem)
         if samples is None:
             samples = self.pcm[path.stem] = load_pcm(path)
+        await self.play_pcm(samples)
+
+    async def play_pcm(self, samples: np.ndarray, tail: float = TAIL) -> None:
+        """RATE[Hz]・モノラルのint16を流し、送り終えてからtail秒待つ。中断されたら残りを捨てる。"""
+        self.check()
         self.track.queue(samples)
         deadline = time.monotonic() + samples.size / RATE + 3.0
-        while self.track.remaining > 0:
-            if time.monotonic() > deadline:
-                raise RuntimeError("Go2への音声の送信が進みません")
-            await asyncio.sleep(0.05)
-        await asyncio.sleep(TAIL)
+        try:
+            while self.track.remaining > 0:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("Go2への音声の送信が進みません")
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(tail)
+        except BaseException:
+            self.track.clear()
+            raise

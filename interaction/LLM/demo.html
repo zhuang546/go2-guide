@@ -48,6 +48,18 @@
     button.recording { background: #a33a31; }
     button.secondary { background: #fff; color: #155b4b; border-color: #155b4b; }
     button.secondary:disabled { background: #e4eae7; color: #52625b; border-color: transparent; }
+    #typed { margin-top: .6rem; }
+    #typed input {
+      flex: 1 1 12rem;
+      min-height: 3rem;
+      box-sizing: border-box;
+      padding: .6rem .8rem;
+      border: 1px solid #9fb5ac;
+      border-radius: .55rem;
+      font: inherit;
+    }
+    #typed input:focus-visible { outline: 3px solid #976021; outline-offset: 3px; }
+    #navigation { color: #39544c; }
     #error { color: #962f26; }
     #heard { color: #39544c; }
     #result { margin-top: 1rem; padding: .75rem 1rem; background: #e2f3e8; border-radius: .5rem; }
@@ -69,10 +81,10 @@
   </style>
 </head>
 <body>
-<main data-audio="pc" data-wake="">
-  <h1>Go2 目的地の音声デモ</h1>
+<main data-audio="pc" data-wake="" data-speaker="" data-navigation="" data-page="">
+  <h1 id="title">Go2 目的地の音声デモ</h1>
   <p id="intro">「録音開始」を押して、「こんにちは」「どこに行けるの？」などとGo2に話しかけてください。話し終えたら「録音終了」を押します。行き先を読み上げられたら、もう一度録音して返事をしてください。</p>
-  <p><span id="audio-device">PC</span>のマイクとスピーカーを使います。録音と読み上げにはOpenRouterを使い、目的地はシミュレーションに送ります。<span id="standby-note" hidden>待機中に検出した声も、ウェイクワードの判定のためOpenRouterへ送ります。</span></p>
+  <p><span id="devices">PCのマイクとスピーカーを使います。</span>録音と読み上げにはOpenRouterを使います。<span id="handoff">目的地はシミュレーションに送ります。</span><span id="standby-note" hidden>待機中に検出した声も、ウェイクワードの判定のためOpenRouterへ送ります。</span></p>
   <p id="status" class="status" role="status">デモを開始してください。</p>
   <div class="controls">
     <button id="start" type="button">開始</button>
@@ -81,12 +93,17 @@
     <button id="play" type="button" hidden>音声を再生</button>
     <button id="reset" type="button" class="secondary">最初からやり直す</button>
   </div>
+  <form id="typed" class="controls">
+    <input id="typed-text" type="text" autocomplete="off" maxlength="200" aria-label="Go2への発話をテキストで入力" placeholder="テキストで話しかける（マイクなしの確認用）">
+    <button id="typed-send" type="submit" class="secondary">送信</button>
+  </form>
+  <p id="navigation" hidden></p>
   <p id="error" role="alert" hidden></p>
   <p id="heard" hidden></p>
   <div id="result" hidden>
     <p id="destination"></p>
     <details>
-      <summary>シミュレーション座標</summary>
+      <summary id="coordinates-label">シミュレーション座標</summary>
       <p id="coordinates"></p>
     </details>
   </div>
@@ -109,13 +126,34 @@
   const coordinatesElement = document.querySelector('#coordinates');
   const historyElement = document.querySelector('#history');
   const messages = document.querySelector('#messages');
-  const go2Audio = document.querySelector('main').dataset.audio === 'go2';
+  const typedForm = document.querySelector('#typed');
+  const typedText = document.querySelector('#typed-text');
+  const typedSend = document.querySelector('#typed-send');
+  const navigationElement = document.querySelector('#navigation');
+  const settings = document.querySelector('main').dataset;
+  const go2Audio = settings.audio === 'go2';
   // With a wake word the microphone stays open, and the server decides when an utterance ends.
-  const wakeWord = document.querySelector('main').dataset.wake;
+  const wakeWord = settings.wake;
+  // 'live' and 'plan' hand the destination to the real navigation. Empty keeps the simulated handoff.
+  const navigation = settings.navigation;
   const audio = go2Audio
     ? { start: startGo2Recording, stop: stopGo2Recording }
     : { start: startBrowserRecording, stop: stopBrowserRecording, play: queueBrowserSpeech };
-  if (go2Audio) document.querySelector('#audio-device').textContent = 'Go2';
+  // The Go2 can speak while the PC microphone listens. Speech for this page to play carries an id.
+  document.querySelector('#devices').textContent = go2Audio ? 'Go2のマイクとスピーカーを使います。'
+    : settings.speaker === 'go2' ? 'PCのマイクとGo2のスピーカーを使います。'
+    : settings.speaker === 'none' ? 'PCのマイクを使います。Go2の声は再生せず、この画面に文字で表示します。'
+    : 'PCのマイクとスピーカーを使います。';
+  if (navigation) {
+    document.title = 'Go2 案内デモ';
+    document.querySelector('#title').textContent = 'Go2 案内デモ';
+    document.querySelector('#coordinates-label').textContent = '地図座標';
+    document.querySelector('#handoff').textContent = navigation === 'live'
+      ? '確認した目的地はナビゲーションへ送り、Go2が実際に移動します。'
+      : '確認した目的地はナビゲーションへ送り、経路の計算だけを行います（Go2は動きません）。';
+  }
+  const guidingStatus = !navigation ? '案内デモを再生中です。'
+    : navigation === 'live' ? 'Go2が目的地へ案内しています。' : '経路を計算しています（Go2は動きません）。';
   const candidateFormats = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
   const maxRecordingMs = 12000;
   const streamSampleRate = 16000;
@@ -136,6 +174,8 @@
   let recording = null;
   let playback = null;
   let connected = true;
+  // Set when the server stops talking to this page: another page was opened, or the server restarted.
+  let closed = '';
   let lastUserRow = null;
   let microphone = null;
   let streaming = false;
@@ -160,7 +200,7 @@
     else if (playback?.needsGesture) status = 'ボタンを押してGo2の音声を再生してください。';
     else if (playback || state === 'speaking') status = 'Go2の音声を再生しています。';
     else if (openingMic) status = 'マイクを準備しています。';
-    else if (state === 'guiding') status = '案内デモを再生中です。';
+    else if (state === 'guiding') status = guidingStatus;
     else if (state === 'unknown') status = '送信結果を確認してから、デモサーバーを再起動してください。';
     else if (!microphone) status = 'マイクを有効にすると、Go2が呼びかけを待ちます。';
     else if (state === 'checking') status = '呼びかけを確認しています。';
@@ -174,7 +214,18 @@
   }
 
   function render() {
+    if (closed) {
+      for (const control of document.querySelectorAll('button, input')) control.disabled = true;
+      statusElement.textContent = closed;
+      return;
+    }
     resetButton.disabled = !connected || sending || Boolean(recording);
+    resetButton.textContent = navigation && state === 'guiding' ? '案内を中止する' : '最初からやり直す';
+    // Typed text takes the place of one utterance: the wake call while Go2 sleeps, a turn once it listens.
+    const awaitsText = ['choose', 'confirm'].includes(state)
+      || (wakeWord && ['standby', 'guidance_failed'].includes(state));
+    typedText.disabled = typedSend.disabled = !connected || busy || serverBusy || sending || openingMic
+      || Boolean(recording) || Boolean(playback) || !awaitsText;
     if (wakeWord) return renderHandsFree();
     const hasTurn = state === 'choose' || state === 'confirm';
     const canStart = ['idle', 'complete', 'guidance_failed'].includes(state);
@@ -197,7 +248,7 @@
     else if (playback || state === 'speaking') status = 'Go2の音声を再生しています。';
     else if (openingMic || state === 'opening_mic') status = 'マイクを準備しています。';
     else if (isRecording) status = '録音中です。話し終えたら「録音終了」を押してください。';
-    else if (state === 'guiding') status = '案内デモを再生中です。';
+    else if (state === 'guiding') status = guidingStatus;
     else if (busy || sending || state === 'processing') status = '処理中です。';
     else if (state === 'choose') status = '録音して、Go2に話しかけてください。';
     else if (state === 'confirm') status = '録音して、目的地を確認してください。';
@@ -221,10 +272,22 @@
   }
 
   async function request(path, options = {}) {
-    const response = await fetch(path, { cache: 'no-store', ...options });
+    const headers = { ...options.headers, 'X-Page': settings.page };
+    const response = await fetch(path, { cache: 'no-store', ...options, headers });
     const data = await response.json();
+    if (data.closed && !closed) close(data);
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     return data;
+  }
+
+  function close(reply) {
+    // The server talks to one page at a time. A restarted server gets a fresh page at once.
+    closed = `${reply.error}使うときは、この画面を再読み込みしてください。`;
+    recording?.stream.getTracks().forEach(track => track.stop());
+    stopMicrophone();
+    if (playback) playback.audio?.pause();
+    render();
+    if (reply.closed === 'restarted') window.location.reload();
   }
 
   async function submit(path, options, { waitForReady = true } = {}) {
@@ -292,7 +355,7 @@
       void finishPlayback(item, false);
       return;
     }
-    item.audio = new Audio(`data:audio/mpeg;base64,${event.audio}`);
+    item.audio = new Audio(`data:${event.mime || 'audio/mpeg'};base64,${event.audio}`);
     item.audio.addEventListener('ended', () => void finishPlayback(item, true), { once: true });
     item.audio.addEventListener('error', () => void finishPlayback(item, false), { once: true });
     void play(item);
@@ -318,6 +381,7 @@
     historyElement.hidden = true;
     resultElement.hidden = true;
     heardElement.hidden = true;
+    navigationElement.hidden = true;
     setError('');
   }
 
@@ -353,15 +417,22 @@
         messages.replaceChildren();
         resultElement.hidden = true;
         heardElement.hidden = true;
+        navigationElement.hidden = true;
         setError('');
         addMessage('あなた', event.text);
         break;
       case 'speech':
         addMessage('Go2', event.text);
-        audio.play?.(event);
+        if (event.id) audio.play?.(event);
+        break;
+      case 'navigation':
+        // What the real navigation reports: planning, moving, arrival, or why it stopped.
+        navigationElement.textContent = `ナビゲーション：${event.text}`;
+        navigationElement.hidden = false;
         break;
       case 'destination':
-        destinationElement.textContent = `確認した目的地：${event.destination.name || event.destination.id}`;
+        destinationElement.textContent = `確認した目的地：${event.destination.name || event.destination.id}`
+          + (event.target ? `（${event.target}）` : '');
         coordinatesElement.textContent = `x = ${event.destination.x} m, y = ${event.destination.y} m, yaw = ${event.destination.yaw} rad`;
         resultElement.hidden = false;
         break;
@@ -380,7 +451,7 @@
       connected = false;
     } finally {
       render();
-      window.setTimeout(poll, connected ? pollMs : 1000);
+      if (!closed) window.setTimeout(poll, connected ? pollMs : 1000);
     }
   }
 
@@ -620,6 +691,13 @@
     if (playback?.needsGesture) void play(playback);
   });
   resetButton.addEventListener('click', () => void submit('/reset', {}, { waitForReady: false }));
+  typedForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const text = typedText.value.trim();
+    if (!text || typedSend.disabled) return;
+    typedText.value = '';
+    void submit('/text', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+  });
   listenButton.addEventListener('click', () => {
     if (microphone) stopMicrophone();
     else void startMicrophone();

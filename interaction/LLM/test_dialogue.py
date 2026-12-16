@@ -335,6 +335,19 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
 
         return Dialogue(DESTINATIONS, client.chat, speak or record, submit, **options), spoken, submitted
 
+    async def test_reply_languages_can_be_limited(self):
+        client = ScriptedClient(answer("こんにちは。"), propose("B"))
+        dialogue, spoken, _ = self.dialogue(client, languages=("ja",))
+        await dialogue.on_text("你好，请问你叫什么？")
+        await dialogue.on_text("Please take me to location B.")
+        self.assertEqual(dialogue.language, "ja")
+        self.assertEqual([context(messages)["response_language"] for messages in client.messages], ["ja", "ja"])
+        self.assertEqual(spoken, ["こんにちは。", "地点Bへご案内してもよろしいですか？"])
+        # The first language listed is the one Go2 starts in.
+        self.assertEqual(self.dialogue(ScriptedClient(), languages=("en", "ja"))[0].language, "en")
+        with self.assertRaises(ValueError):
+            self.dialogue(ScriptedClient(), languages=("fr",))
+
     async def test_talk_not_meant_for_the_robot_is_left_unanswered_and_the_question_still_stands(self):
         client = ScriptedClient(propose("B"), IGNORE, IGNORE, confirm)
         dialogue, spoken, submitted = self.dialogue(client, open_microphone=True)

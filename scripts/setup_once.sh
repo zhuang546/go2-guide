@@ -113,7 +113,8 @@ fi
 if ! grep -qi '^include-system-site-packages *= *true' "$venv/pyvenv.cfg"; then
     warn "navigation/.venvが--system-site-packagesなしで作られています。削除して再実行してください（rm -rf navigation/.venv）"
 fi
-requirements=(-r "$repo/navigation/requirements.txt" -r "$repo/interaction/go2_voice/requirements.txt")
+requirements=(-r "$repo/navigation/requirements.txt" -r "$repo/interaction/go2_voice/requirements.txt"
+              -r "$repo/interaction/LLM/requirements.txt")
 if command -v uv >/dev/null 2>&1; then
     uv pip install --python "$venv/bin/python" "${requirements[@]}"
 else

@@ -29,7 +29,17 @@ def test_yaw_and_options():
     assert cmd[cmd.index("--camera") + 1] == "none"
 
 
-@pytest.mark.parametrize("argv", [("Z99", "F03"), ("D10", "D10")])
+def test_without_goal_waits_for_a_spoken_destination():
+    cmd = command("D10", "--network-interface", "eth0", "--plan-only", "--dialogue-port", "9000")
+    assert "--goal" not in cmd and "--live" not in cmd
+    assert cmd[cmd.index("--dialogue") + 1:cmd.index("--dialogue") + 3] == ["--dialogue-port", "9000"]
+    assert cmd[cmd.index("--voice") + 1] == "go2"
+    # 音声なしの待機では、目的地を端末に入力する（対話のプログラムは起動しない）。
+    silent = command("D10", "--voice", "none")
+    assert "--goal" not in silent and "--dialogue" not in silent and "--voice" not in silent
+
+
+@pytest.mark.parametrize("argv", [("Z99", "F03"), ("D10", "D10"), ("Z99",)])
 def test_invalid_inputs_are_rejected_before_starting(argv):
     with pytest.raises(ValueError):
         command(*argv)

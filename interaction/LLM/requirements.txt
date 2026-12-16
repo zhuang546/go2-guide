@@ -1,0 +1,3 @@
+# Wake phrase spotting for the hands-free dialogue (hotword.py). The dialogue itself needs only the standard library.
+openwakeword==0.6.0
+numpy<2

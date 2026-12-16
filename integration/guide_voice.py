@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -56,11 +57,31 @@ def missing_audio(folder: Path = CACHE) -> list[str]:
             if not cache_path(key, folder).is_file() or made.get(key) != text]
 
 
+def openrouter_key() -> str:
+    """OpenRouterのキー。環境変数、interaction/go2_voice/.env、interaction/LLM/.envの順に探す（なければ空文字）。
+
+    案内音声の作成（go2_voice）と音声対話（LLM）は別々の.envを読むので、どちらか一方に書けば両方で使えるようにする。
+    """
+    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    for name in ("go2_voice", "LLM"):
+        path = Path(__file__).resolve().parents[1] / "interaction" / name / ".env"
+        if key or not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            field, _, value = line.strip().partition("=")
+            if field.strip() == "OPENROUTER_API_KEY":
+                key = value.strip().strip("\"'")
+    return key
+
+
 def prepare() -> None:
-    """interactionのOpenRouter TTSで全文言のWAVを作る（.envのOPENROUTER_API_KEYとffmpegが必要）。"""
+    """interactionのOpenRouter TTSで全文言のWAVを作る（OpenRouterのキーとffmpegが必要）。"""
     from interaction.go2_voice.check_tts import synthesize
     from interaction.go2_voice.config import load_settings
 
+    key = openrouter_key()
+    if key:
+        os.environ.setdefault("OPENROUTER_API_KEY", key)
     settings = load_settings(require_tts=True)
     CACHE.mkdir(exist_ok=True)
     for key, text in PHRASES.items():

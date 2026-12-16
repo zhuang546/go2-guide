@@ -25,11 +25,18 @@ ONSET_FRAMES = 3  # consecutive loud frames that start an utterance
 WAKE_MAX_SECONDS = 5
 TURN_MAX_SECONDS = 12
 # Speech recognition writes everyday words reliably and a short invented name such as "Go2"
-# unreliably, so the call shown to users is a greeting followed by an everyday word.
-DEFAULT_PROMPT = "ハロー、ロボット"
+# unreliably, so the call shown to users is an everyday word. Measured on 2026-12-16 with seven
+# synthetic voices: 「ロボット」 was written correctly 14 times out of 14 and 「ハロー、ロボット」 woke
+# 14 times out of 14, while 「ゴーツー」 alone woke once (written as "Go to", 「豪図」, 「五島」, 「ごつ」...).
+DEFAULT_PROMPT = "ロボット"
 ROBOT_NAMES = ("Go2", "Go two", "ゴーツー", "ごうつう", "ゴー2", "ゴートゥー", "勾兔", "狗兔")
-# Too ordinary to wake on their own. "Go to" is how English recognition often writes "Go2".
-GREETED_WORDS = ("ロボット", "robot", "机器人", "機器人", "go to", "go too", "go tu")
+# Too ordinary to wake at the start of a sentence: 「ロボットが動きました」 is talk about the robot.
+# They wake after a greeting, or when the utterance is nothing but the call: 「ロボット」「ロボットさん」.
+# "Robotto" and "roboto" are how recognition wrote a real 「ロボット」 when it took the speech for another language.
+CALLED_ALONE = ("ロボット", "robot", "robotto", "roboto", "机器人", "機器人")
+# "Go to" is how English recognition often writes "Go2". It wakes only after a greeting.
+GREETED_WORDS = CALLED_ALONE + ("go to", "go too", "go tu")
+CALL_ENDINGS = ("さん", "くん", "ちゃん", "君")
 # Words people put in front of a name when they call someone.
 GREETINGS = (
     "ハロー", "ねえ", "ねぇ", "ねー", "ねい", "ね", "おい", "おーい", "おおい", "へい", "すみません",
@@ -55,13 +62,13 @@ def _pattern(phrase):
 
 
 class WakeWord:
-    """Recognize an utterance that opens by calling the robot, such as 「ハロー、ロボット」."""
+    """Recognize an utterance that calls the robot, such as 「ロボット」 or 「ハロー、ロボット」."""
 
     def __init__(self, words=None, *, prompt=None):
         """Use the built-in calls, or `words`, each of which wakes alone or after a greeting."""
-        greeted = ()
+        greeted = alone = ()
         if words is None:
-            words, greeted, prompt = ROBOT_NAMES, GREETED_WORDS, prompt or DEFAULT_PROMPT
+            words, greeted, alone, prompt = ROBOT_NAMES, GREETED_WORDS, CALLED_ALONE, prompt or DEFAULT_PROMPT
         if not words:
             raise ValueError("Provide at least one wake word.")
         self.prompt = prompt or words[0]
@@ -73,6 +80,8 @@ class WakeWord:
         call = rf"{greeting}*(?:{any_of(words)})"
         if greeted:
             call += rf"|{greeting}+(?:{any_of(greeted)})"
+        if alone:
+            call += rf"|(?:{any_of(alone)})\s*(?:{any_of(CALL_ENDINGS)})?\s*$"
         self._call = re.compile(call)
 
     @classmethod
@@ -175,15 +184,19 @@ class UtteranceSegmenter:
 
 @dataclass(frozen=True)
 class Heard:
-    kind: str  # "wake": candidate heard while asleep. "turn": speech while awake. "idle": nobody spoke to the robot.
+    # "wake": candidate heard while asleep, to transcribe and judge. "call": the hotword model heard the wake phrase.
+    # "turn": speech while awake. "idle": nobody spoke to the robot.
+    kind: str
     audio: bytes = b""
 
 
 class WakeListener:
     """Route microphone audio by what the robot is waiting for."""
 
-    def __init__(self, wake_word=None, *, idle_timeout=30.0, settle=0.3, segmenter=None):
+    def __init__(self, wake_word=None, *, idle_timeout=30.0, settle=0.3, segmenter=None, hotword=None):
+        """With `hotword` (see hotword.py), its model spots the call and nothing heard while asleep is transcribed."""
         self.wake_word = wake_word or WakeWord()
+        self.hotword = hotword
         self._segmenter = segmenter or UtteranceSegmenter()
         self._idle_bytes = round(idle_timeout * SAMPLE_RATE) * 2
         self._settle_bytes = round(settle * SAMPLE_RATE) * 2
@@ -193,6 +206,15 @@ class WakeListener:
     @property
     def speaking(self):
         return self._segmenter.speaking
+
+    @property
+    def prompt(self):
+        """The call to show to users."""
+        return self.hotword.prompt if self.hotword is not None else self.wake_word.prompt
+
+    def calls(self, text):
+        """Whether typed or transcribed `text` calls the robot."""
+        return self.wake_word.matches(text) or (self.hotword is not None and self.hotword.says(text))
 
     def ignored(self):
         """The last turn was not meant for the robot, so it does not restart the idle timeout."""
@@ -210,11 +232,18 @@ class WakeListener:
             # Let the tail of the robot's own speech die away before listening.
             self._skip, self._silence = self._settle_bytes, self._carried if mode == "turn" else 0
             self._carried = 0
+            if mode == "wake" and self.hotword is not None:
+                self.hotword.reset()
         if mode is None:
             return None
         skipped = min(self._skip, len(pcm))
         self._skip -= skipped
         pcm = pcm[skipped:]
+        if mode == "wake" and self.hotword is not None:
+            if not self.hotword.feed(pcm):
+                return None
+            self._mode, self._unanswered = None, 0
+            return Heard("call")
         audio = self._segmenter.feed(pcm, max_seconds=WAKE_MAX_SECONDS if mode == "wake" else TURN_MAX_SECONDS)
         if audio is not None:
             self._mode = None

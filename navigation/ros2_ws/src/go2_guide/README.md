@@ -25,7 +25,12 @@ go2_build_if_needed                                # ソースを変えたとき
 ros2 run go2_guide guide D10 F03                  # D10の中心・図の右向き(0度)から出発しF03へ
 ros2 run go2_guide guide D10 F03 --start-yaw 90   # 出発時の向き（0=図の右、90=図の上、180=図の左）
 ros2 run go2_guide guide D10 F03 --plan-only      # 経路計算・表示だけ（機体は動かない）
+ros2 run go2_guide guide D10                      # 目的地なし：待機し、音声対話・画面・端末の入力で行き先を受け付ける
 ```
+
+- 目的地を付けない場合は起動したまま待機し、案内を何度でも繰り返せます。音声対話の画面は`http://127.0.0.1:8765`
+  （`--dialogue-port`で変更）。端末に`J23`のようにマット番号を入力しても走り、`停止`で止まり、`終了`で終わります。
+  音声は`integration/guide_session.py`が対話と走行中の案内の両方を受け持ちます（[integration/README.md](../../../../integration/README.md)）。
 
 - 実行前にGo2の基準点を出発マットの中心に置き、`--start-yaw`の向きで停止させます（この方式はAMCLを使わず、
   指定した初期位置を基準にオドメトリを地図へ変換します）。

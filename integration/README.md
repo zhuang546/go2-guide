@@ -1,5 +1,23 @@
 # integration：音声案内
 
+## guide_session（音声対話で行き先を決めて案内する。目的地なしの統合起動で使う）
+
+`ros2 run go2_guide guide D10`（目的地を付けない待機）が自動で起動します。行き先を決める対話（`interaction/LLM`）と
+走行中の案内の読み上げ（下の`guide_voice`と同じWAV）を1つのプロセスで行い、Go2のWebRTCはこのプロセスだけが使います。
+
+- マイクはPC（画面 `http://127.0.0.1:8765`、ChromeかEdge）、声はGo2のスピーカー（`--voice local`ならPC）。
+  Go2が話している間と案内中は聞きません。案内の中止は画面の「案内を中止する」、端末の`停止`、リモコンで行います。
+- 呼びかけ：openWakeWordで「Hey Jarvis」「Alexa」を聞き分けます（英語の呼びかけのみ）。`interaction/LLM/.env`の
+  `WAKE_MODEL`（例 `hey_jarvis`。`off`で音声認識による判定）と`WAKE_THRESHOLD`（既定0.5）で変えます。
+- 行き先：`guide_places.json`に名前・別名・マット番号を書きます（現在は「トイレ」=J23）。対話は日本語のみです。
+- 音声認識は`openai/whisper-large-v3`（日本語を指定）。`OPENROUTER_STT_MODEL`で変えられます。
+- 画面は同時に1つだけ使えます（新しく開いた画面が有効）。対話の記録は`go2_mat_navigation/logs/guide_session_*.log`。
+
+```bash
+python -m integration.guide_session check               # キー・案内音声・行き先の設定を確認
+python -m integration.guide_session run --sink local    # ナビゲーションなしで対話だけ確認（声はブラウザー）
+```
+
 ## guide_voice（統合起動で使う日本語の案内。推奨）
 
 `go2_perception`の`guide_hud`が`/navigation/announcement`へ出す案内（進行方向・人の前での一時停止・減速・迂回・到着・中止）を、

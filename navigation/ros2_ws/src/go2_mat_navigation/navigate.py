@@ -34,6 +34,27 @@ STATUS_NAMES = {'ready': '待機', 'planning': '経路を計画中', 'planned': 
                 'cancel_unconfirmed': '停止確認が必要です。実機の停止後に再起動してください'}
 
 
+class ClockWatch:
+    """PCの時計の巻き戻しを見つけて知らせる。
+
+    WSLの時計が速く進むと、Windowsとの同期で約30秒ごとに1秒巻き戻される（2026-12-16に実測：約4%速い）。
+    そのたびにROSのタイマーが1秒止まり、障害物監視の入力が途切れて案内が中止され、Sportリースも失効する。
+    Go2へ送る音声も実時間より速く送られ、Go2の声が次第に遅れる。
+    """
+    def __init__(self):
+        self.offset = time.time() - time.monotonic()
+        self.warned = False
+
+    def check(self):
+        offset = time.time() - time.monotonic()
+        stepped, self.offset = offset - self.offset, offset
+        if stepped < -.3 and not self.warned:
+            self.warned = True
+            print(f'警告: このPCの時計が{-stepped:.1f}秒巻き戻されました（WSLの時計のずれ）。案内が途中で中止されたり、'
+                  'Go2の声が遅れたりします。終了して、WindowsのPowerShellで「wsl --shutdown」を実行してから'
+                  '起動し直してください。', flush=True)
+
+
 class Children:
     def __init__(self, shutdown_timeout=5):
         self.items, self.logs = [], []
@@ -116,6 +137,10 @@ def parser():
     p.add_argument('--voice', choices=('go2', 'local', 'none'),
                    help='進行方向・障害物・到着の案内を日本語で読み上げる（go2=Go2スピーカー、local=PC、none=表示のみ）。'
                         '--with-perceptionが必要。WebRTCは1接続にまとめる')
+    p.add_argument('--dialogue', action='store_true',
+                   help='目的地を音声対話で受け付ける（integration/guide_session.py）。--voice go2/localが必要で、'
+                        '--goalを付けずに待機する。経路・障害物・到着の案内も同じプログラムが読み上げる')
+    p.add_argument('--dialogue-port', type=int, default=8765, help='音声対話の画面（ブラウザー）のポート（既定8765）')
     p.add_argument('--state-topic', default='/sportmodestate')
     p.add_argument('--scan-topic', default='/scan')
     p.add_argument('--odom-topic', default='/odom')
@@ -146,6 +171,10 @@ def main(argv=None):
         p.error('準備待ち時間は正の数値にしてください')
     if (args.rviz or args.voice) and not args.with_perception:
         p.error('--rviz/--voiceには--with-perceptionが必要です')
+    if args.dialogue and (not args.voice or args.voice == 'none' or args.goal or args.xy):
+        p.error('--dialogueには--voice go2またはlocalが必要です。目的地は対話で決めるので--goal/--xyは付けません')
+    if not 1 <= args.dialogue_port <= 65535:
+        p.error('--dialogue-portは1〜65535にしてください')
     if args.voice and args.speak_result:
         p.error('--voiceは到着・中止も読み上げます。Go2のWebRTCは1接続なので--speak-resultと同時に使えません')
     if args.with_perception and args.camera != 'none' and not args.network_interface:
@@ -271,8 +300,15 @@ def run_ros(args, ros_args, registry, one_request):
             children.start_command('perception', perception_command(args, setup_mat))
         if voice is not None:
             # 案内の読み上げはこの1プロセスだけがGo2のWebRTCに接続する。
-            children.start_command('guide_voice', [sys.executable, '-u', '-B', '-m', 'integration.guide_voice',
-                                                   'run', '--sink', args.voice], cwd=REPO_ROOT)
+            # --dialogueでは、目的地を決める音声対話も同じプロセス（guide_session）が行う。
+            if args.dialogue:
+                children.start_command('guide_session', [
+                    sys.executable, '-u', '-B', '-m', 'integration.guide_session', 'run', '--sink', args.voice,
+                    '--port', str(args.dialogue_port), '--navigation', 'live' if args.live else 'plan'],
+                    cwd=REPO_ROOT)
+            else:
+                children.start_command('guide_voice', [sys.executable, '-u', '-B', '-m', 'integration.guide_voice',
+                                                       'run', '--sink', args.voice], cwd=REPO_ROOT)
         deadline, last_reason, nav2_hint = time.monotonic() + args.ready_timeout, None, False
         print('現在地・地図・経路計画機能の準備を確認しています。', flush=True)
         while rclpy.ok():
@@ -303,6 +339,9 @@ def run_ros(args, ros_args, registry, one_request):
             if time.monotonic() >= deadline:
                 raise RuntimeError('準備が完了しませんでした: ' + reason)
         print('実機移動モード' if args.live else '経路計画モード（実機は移動しません）', flush=True)
+        if args.dialogue:
+            print(f'音声対話の画面: http://127.0.0.1:{args.dialogue_port} （ChromeかEdgeで開き、マイクを有効にする）',
+                  flush=True)
         inbox = queue.Queue(maxsize=16)
         stop, quit_event = threading.Event(), threading.Event()
         def read_input():
@@ -330,8 +369,10 @@ def run_ros(args, ros_args, registry, one_request):
         if one_request is None:
             threading.Thread(target=read_input, daemon=True).start()
         previous_status = None
+        clock = ClockWatch()
         while rclpy.ok():
             children.check()
+            clock.check()
             rclpy.spin_once(node, timeout_sec=.05)
             if stop.is_set():
                 stop.clear()

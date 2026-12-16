@@ -131,24 +131,29 @@ class Dialogue:
         *,
         confirmation_timeout: float = 30,
         open_microphone: bool = False,
+        languages: tuple[str, ...] = tuple(MESSAGES),
     ) -> None:
+        """`languages` are the ones Go2 may answer in. It starts in the first and follows the user among them."""
         self._destinations = {destination.id: destination for destination in destinations}
         if not self._destinations or len(self._destinations) != len(destinations):
             raise ValueError("Provide at least one destination with a unique ID.")
         if not confirmation_timeout > 0:
             raise ValueError("The confirmation timeout must be positive.")
+        if not languages or any(language not in MESSAGES for language in languages):
+            raise ValueError(f"Choose the reply languages from {', '.join(MESSAGES)}.")
         self._chat = chat
         self._speak = speak
         self._submit = submit
         self._timeout = confirmation_timeout
         self._open_microphone = open_microphone
+        self._languages = languages
         self._tools = OPEN_MICROPHONE_TOOLS if open_microphone else TOOLS
         self._prompt = PROMPT_PATH.read_text(encoding="utf-8")
         self._opening: list[dict] = []
         self._history: deque[list[dict]] = deque(maxlen=8)
         self._candidate: Destination | None = None
         self._confirmation: Confirmation | None = None
-        self.language = "ja"
+        self.language = languages[0]
         self.state = State.CHOOSE
 
     def _name(self, place: Destination) -> str:
@@ -194,7 +199,9 @@ class Dialogue:
             active = None
         # Keep the raw transcript in the browser. Remove a common ASR intro only from the dialogue input.
         text = STT_INTRO.sub("", text).strip() or text
-        self.language = reply_language(text, self.language)
+        language = reply_language(text, self.language)
+        if language in self._languages:
+            self.language = language
         candidate = self._candidate
         turn = Turn(active)
         messages = [{"role": "user", "content": text}]
