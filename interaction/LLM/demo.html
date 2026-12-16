@@ -46,7 +46,10 @@
     button:disabled { background: #e4eae7; color: #52625b; cursor: default; }
     button:focus-visible { outline: 3px solid #976021; outline-offset: 3px; }
     button.recording { background: #a33a31; }
+    button.secondary { background: #fff; color: #155b4b; border-color: #155b4b; }
+    button.secondary:disabled { background: #e4eae7; color: #52625b; border-color: transparent; }
     #error { color: #962f26; }
+    #heard { color: #39544c; }
     #result { margin-top: 1rem; padding: .75rem 1rem; background: #e2f3e8; border-radius: .5rem; }
     #result p { margin: 0; }
     #result details { margin-top: .4rem; }
@@ -62,20 +65,24 @@
       overflow-wrap: anywhere;
     }
     .speaker { color: #39544c; font-weight: 650; }
+    li.ignored { color: #52625b; }
   </style>
 </head>
 <body>
-<main data-audio="pc">
+<main data-audio="pc" data-wake="">
   <h1>Go2 目的地の音声デモ</h1>
-  <p>「録音開始」を押して、「こんにちは」「どこに行けるの？」などとGo2に話しかけてください。話し終えたら「録音終了」を押します。行き先を読み上げられたら、もう一度録音して返事をしてください。</p>
-  <p><span id="audio-device">PC</span>のマイクとスピーカーを使います。録音と読み上げにはOpenRouterを使い、目的地はシミュレーションに送ります。</p>
+  <p id="intro">「録音開始」を押して、「こんにちは」「どこに行けるの？」などとGo2に話しかけてください。話し終えたら「録音終了」を押します。行き先を読み上げられたら、もう一度録音して返事をしてください。</p>
+  <p><span id="audio-device">PC</span>のマイクとスピーカーを使います。録音と読み上げにはOpenRouterを使い、目的地はシミュレーションに送ります。<span id="standby-note" hidden>待機中に検出した声も、ウェイクワードの判定のためOpenRouterへ送ります。</span></p>
   <p id="status" class="status" role="status">デモを開始してください。</p>
   <div class="controls">
     <button id="start" type="button">開始</button>
+    <button id="listen" type="button" hidden>マイクを有効にする</button>
     <button id="record" type="button" disabled>録音開始</button>
     <button id="play" type="button" hidden>音声を再生</button>
+    <button id="reset" type="button" class="secondary">最初からやり直す</button>
   </div>
   <p id="error" role="alert" hidden></p>
+  <p id="heard" hidden></p>
   <div id="result" hidden>
     <p id="destination"></p>
     <details>
@@ -92,6 +99,9 @@
   const startButton = document.querySelector('#start');
   const recordButton = document.querySelector('#record');
   const playButton = document.querySelector('#play');
+  const listenButton = document.querySelector('#listen');
+  const resetButton = document.querySelector('#reset');
+  const heardElement = document.querySelector('#heard');
   const statusElement = document.querySelector('#status');
   const errorElement = document.querySelector('#error');
   const resultElement = document.querySelector('#result');
@@ -100,12 +110,24 @@
   const historyElement = document.querySelector('#history');
   const messages = document.querySelector('#messages');
   const go2Audio = document.querySelector('main').dataset.audio === 'go2';
+  // With a wake word the microphone stays open, and the server decides when an utterance ends.
+  const wakeWord = document.querySelector('main').dataset.wake;
   const audio = go2Audio
     ? { start: startGo2Recording, stop: stopGo2Recording }
     : { start: startBrowserRecording, stop: stopBrowserRecording, play: queueBrowserSpeech };
   if (go2Audio) document.querySelector('#audio-device').textContent = 'Go2';
   const candidateFormats = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
   const maxRecordingMs = 12000;
+  const streamSampleRate = 16000;
+  const streamChunkSamples = 1600;
+  const pollMs = wakeWord ? 150 : 300;
+  const microphoneTap = `registerProcessor('microphone-tap', class extends AudioWorkletProcessor {
+    process(inputs) {
+      const samples = inputs[0][0];
+      if (samples) this.port.postMessage(samples.slice());
+      return true;
+    }
+  });`;
 
   let state = 'idle';
   let busy = false;
@@ -114,6 +136,12 @@
   let recording = null;
   let playback = null;
   let connected = true;
+  let lastUserRow = null;
+  let microphone = null;
+  let streaming = false;
+  let voiceDetected = false;
+  let serverBusy = false;
+  const streamQueue = [];
   const speechQueue = [];
 
   function setError(message) {
@@ -121,7 +149,33 @@
     errorElement.hidden = !message;
   }
 
+  function renderHandsFree() {
+    listenButton.disabled = openingMic;
+    listenButton.textContent = microphone ? 'マイクを止める' : 'マイクを有効にする';
+    playButton.hidden = !playback?.needsGesture;
+    const listening = ['standby', 'guidance_failed', 'choose', 'confirm'].includes(state);
+
+    let status = `待機中です。「${wakeWord}」と呼びかけてください。`;
+    if (!connected) status = 'デモサーバーへの再接続を待っています。';
+    else if (playback?.needsGesture) status = 'ボタンを押してGo2の音声を再生してください。';
+    else if (playback || state === 'speaking') status = 'Go2の音声を再生しています。';
+    else if (openingMic) status = 'マイクを準備しています。';
+    else if (state === 'guiding') status = '案内デモを再生中です。';
+    else if (state === 'unknown') status = '送信結果を確認してから、デモサーバーを再起動してください。';
+    else if (!microphone) status = 'マイクを有効にすると、Go2が呼びかけを待ちます。';
+    else if (state === 'checking') status = '呼びかけを確認しています。';
+    else if (state === 'processing' || state === 'submitting') status = '処理中です。';
+    else if (serverBusy && listening) status = '聞き取った声を認識しています。';
+    else if (listening && voiceDetected) status = '声を聞いています。話し終えると自動で進みます。';
+    else if (state === 'guidance_failed') status = `案内デモの再生が中断されました。「${wakeWord}」と呼びかけると、もう一度試せます。`;
+    else if (state === 'choose') status = 'Go2が聞いています。行きたい場所を話してください。';
+    else if (state === 'confirm') status = 'Go2が聞いています。「はい」か「いいえ」で答えてください。';
+    if (statusElement.textContent !== status) statusElement.textContent = status;
+  }
+
   function render() {
+    resetButton.disabled = !connected || sending || Boolean(recording);
+    if (wakeWord) return renderHandsFree();
     const hasTurn = state === 'choose' || state === 'confirm';
     const canStart = ['idle', 'complete', 'guidance_failed'].includes(state);
     const blocked = !connected || busy || sending || openingMic || Boolean(playback);
@@ -163,6 +217,7 @@
     row.append(label, content);
     messages.append(row);
     historyElement.hidden = false;
+    return row;
   }
 
   async function request(path, options = {}) {
@@ -248,8 +303,29 @@
     playNextSpeech();
   }
 
+  function clearConversation() {
+    // Silence a reply that is still playing without reporting it to the server.
+    if (playback) {
+      playback.finishing = true;
+      playback.audio?.pause();
+      playback = null;
+    }
+    speechQueue.length = 0;
+    busy = false;
+    state = wakeWord ? 'standby' : 'idle';
+    lastUserRow = null;
+    messages.replaceChildren();
+    historyElement.hidden = true;
+    resultElement.hidden = true;
+    heardElement.hidden = true;
+    setError('');
+  }
+
   function receive(event) {
     switch (event.type) {
+      case 'reset':
+        clearConversation();
+        break;
       case 'ready':
         busy = false;
         break;
@@ -257,6 +333,27 @@
         state = event.state;
         break;
       case 'transcript':
+        setError('');
+        lastUserRow = addMessage('あなた', event.text);
+        break;
+      case 'ignored':
+        // Go2 judged that this was not said to it, and stays silent.
+        if (lastUserRow) {
+          lastUserRow.classList.add('ignored');
+          lastUserRow.firstChild.textContent = '周りの声';
+          lastUserRow.lastChild.textContent += '（Go2への話しかけではないと判断し、応答しません）';
+        }
+        break;
+      case 'heard':
+        setError('');
+        heardElement.textContent = `「${event.text}」と聞こえました。ウェイクワードではないため、待機を続けます。`;
+        heardElement.hidden = false;
+        break;
+      case 'wake':
+        messages.replaceChildren();
+        resultElement.hidden = true;
+        heardElement.hidden = true;
+        setError('');
         addMessage('あなた', event.text);
         break;
       case 'speech':
@@ -283,7 +380,96 @@
       connected = false;
     } finally {
       render();
-      window.setTimeout(poll, connected ? 300 : 1000);
+      window.setTimeout(poll, connected ? pollMs : 1000);
+    }
+  }
+
+  async function sendStream() {
+    if (streaming) return;
+    streaming = true;
+    try {
+      while (microphone && streamQueue.length) {
+        try {
+          const reply = await request('/audio', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: new Blob(streamQueue.splice(0)),
+            signal: AbortSignal.timeout(5000),
+          });
+          voiceDetected = reply.speech;
+          serverBusy = reply.busy;
+        } catch {
+          // poll() reports a lost connection. Old audio is not worth sending late.
+          streamQueue.length = 0;
+          voiceDetected = serverBusy = false;
+        }
+        render();
+      }
+    } finally {
+      streaming = false;
+    }
+  }
+
+  function stopMicrophone() {
+    if (!microphone) return;
+    microphone.stream.getTracks().forEach(track => track.stop());
+    void microphone.context.close();
+    microphone = null;
+    streamQueue.length = 0;
+    voiceDetected = serverBusy = false;
+    render();
+  }
+
+  async function startMicrophone() {
+    openingMic = true;
+    setError('');
+    render();
+    let stream;
+    let context;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
+        throw new Error('マイクに対応したChromeまたはEdgeで、このデモのローカルURLを開いてください。');
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      });
+      context = new AudioContext({ sampleRate: streamSampleRate });
+      if (context.sampleRate !== streamSampleRate) {
+        throw new Error('このブラウザーは16kHzで録音できません。ChromeまたはEdgeで開いてください。');
+      }
+      const tapUrl = URL.createObjectURL(new Blob([microphoneTap], { type: 'text/javascript' }));
+      try {
+        await context.audioWorklet.addModule(tapUrl);
+      } finally {
+        URL.revokeObjectURL(tapUrl);
+      }
+      const tap = new AudioWorkletNode(context, 'microphone-tap');
+      let chunk = new Int16Array(streamChunkSamples);
+      let filled = 0;
+      tap.port.onmessage = ({ data }) => {
+        for (const sample of data) {
+          chunk[filled++] = Math.round(Math.max(-1, Math.min(1, sample)) * 32767);
+          if (filled === streamChunkSamples) {
+            streamQueue.push(chunk);
+            chunk = new Int16Array(streamChunkSamples);
+            filled = 0;
+            void sendStream();
+          }
+        }
+      };
+      // The tap writes no output. Connecting it to the destination keeps the graph running.
+      context.createMediaStreamSource(stream).connect(tap).connect(context.destination);
+      await context.resume();
+      microphone = { stream, context };
+    } catch (error) {
+      stream?.getTracks().forEach(track => track.stop());
+      void context?.close();
+      setError(error.name === 'NotAllowedError'
+        ? 'マイクが許可されていません。ブラウザの設定で許可してください。'
+        : `マイクを使えませんでした。${error.message}`);
+    } finally {
+      openingMic = false;
+      render();
     }
   }
 
@@ -433,9 +619,26 @@
   playButton.addEventListener('click', () => {
     if (playback?.needsGesture) void play(playback);
   });
+  resetButton.addEventListener('click', () => void submit('/reset', {}, { waitForReady: false }));
+  listenButton.addEventListener('click', () => {
+    if (microphone) stopMicrophone();
+    else void startMicrophone();
+  });
   window.addEventListener('pagehide', () => {
     recording?.stream.getTracks().forEach(track => track.stop());
+    stopMicrophone();
   });
+  // Stopping a reply halfway on the robot has not been tried, so the Go2 mode keeps its old controls.
+  resetButton.hidden = go2Audio;
+  if (wakeWord) {
+    startButton.hidden = true;
+    recordButton.hidden = true;
+    listenButton.hidden = false;
+    document.querySelector('#standby-note').hidden = false;
+    document.querySelector('#intro').textContent =
+      `「マイクを有効にする」を押してから、「${wakeWord}」とGo2に呼びかけてください。`
+      + 'Go2が挨拶したあとは、ボタンを押さずにそのまま話せます。話し終えると自動で次へ進みます。';
+  }
   render();
   void poll();
 </script>

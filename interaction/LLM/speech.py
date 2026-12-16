@@ -12,10 +12,10 @@ MESSAGES = {
         "retry": "うまくお返事できませんでした。もう一度お話しいただけますか？",
         "unheard": "聞き取れませんでした。もう一度お話しください。",
         "canceled": "行き先の確認を取り消しました。",
-        "confirm_failed": "行き先を確認できませんでした。どこへ行きたいか、教えてください。",
         "accepted": "{name}への案内を依頼しました。",
         "rejected": "行き先を送れませんでした。もう一度、行きたい場所を教えてください。",
         "unknown": "送信結果を確認できませんでした。その場でお待ちください。",
+        "sleep": "ご用のときは、また呼んでください。",
     },
     "zh": {
         "greeting": "你好，我是Go2。我可以带你去{names}。你想去哪里？",
@@ -24,10 +24,10 @@ MESSAGES = {
         "retry": "刚才没能回答你的问题。可以再说一遍吗？",
         "unheard": "我没有听清，请再说一遍。",
         "canceled": "已经取消本次目的地确认。",
-        "confirm_failed": "我没有确认到目的地。请告诉我你想去哪儿。",
         "accepted": "已提交去{name}的引导请求。",
         "rejected": "目的地提交失败。请再告诉我你想去哪里。",
         "unknown": "暂时无法确认提交结果，请原地等候。",
+        "sleep": "有需要的时候，请再叫我。",
     },
     "en": {
         "greeting": "Hello, I’m Go2. I can guide you to {names}. Where would you like to go?",
@@ -36,10 +36,10 @@ MESSAGES = {
         "retry": "I couldn't answer that. Could you say it again?",
         "unheard": "I didn't catch that. Please say it again.",
         "canceled": "I've canceled the destination confirmation.",
-        "confirm_failed": "I couldn't confirm the destination. Where would you like to go?",
         "accepted": "I've submitted the guidance request for {name}.",
         "rejected": "I couldn't submit the destination. Where would you like to go?",
         "unknown": "I couldn't check whether the request went through. Please wait here.",
+        "sleep": "Call me again when you need me.",
     },
 }
 

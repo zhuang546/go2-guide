@@ -1,11 +1,12 @@
-"""Run the destination dialogue with PC audio, Go2 audio, or typed input."""
+"""Run the destination dialogue with PC audio and a wake word, Go2 audio, or typed input."""
 
 import argparse
 import asyncio
 import json
 
-from .dialogue import PROMPT_PATH, TOOLS, Destination, Dialogue, State, system_message
-from .openrouter import OpenRouterClient
+from .dialogue import OPEN_MICROPHONE_TOOLS, PROMPT_PATH, Destination, Dialogue, State, system_message
+from .openrouter import OpenRouterClient, env_settings
+from .wake import WakeWord
 
 
 DEFAULT_GO2_VOLUME = 50
@@ -47,6 +48,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--go2", action="store_true", help="use the Go2 microphone and speaker over WebRTC")
+    mode.add_argument(
+        "--push-to-talk", action="store_true",
+        help="start and record each turn with the page buttons instead of the wake word",
+    )
     mode.add_argument("--text", action="store_true", help="use terminal input instead of audio")
     mode.add_argument("--show-prompt", action="store_true", help="print the initial system message and tool schemas")
     parser.add_argument(
@@ -65,8 +70,8 @@ def main():
 
     try:
         if args.show_prompt:
-            prompt = system_message(PROMPT_PATH.read_text(encoding="utf-8"))
-            print(json.dumps({"messages": [prompt], "tools": TOOLS, "tool_choice": "auto"}, ensure_ascii=False, indent=2))
+            prompt = system_message(PROMPT_PATH.read_text(encoding="utf-8"), open_microphone=True)
+            print(json.dumps({"messages": [prompt], "tools": OPEN_MICROPHONE_TOOLS, "tool_choice": "auto"}, ensure_ascii=False, indent=2))
             return
         client = OpenRouterClient.from_env()
         if args.text:
@@ -79,8 +84,14 @@ def main():
 
                 volume = DEFAULT_GO2_VOLUME if args.go2_volume is None else args.go2_volume
                 serve(args.port, DESTINATIONS, client, audio_context=open_go2_audio(volume=volume))
-            else:
+            elif args.push_to_talk:
                 serve(args.port, DESTINATIONS, client)
+            else:
+                try:
+                    wake_word = WakeWord.from_setting(env_settings()("WAKE_WORDS"))
+                except ValueError as error:
+                    parser.exit(1, f"WAKE_WORDS: {error}\n")
+                serve(args.port, DESTINATIONS, client, wake_word=wake_word)
     except ImportError as error:
         parser.exit(1, f"{error}\nInstall the Go2 dependencies from interaction/go2_voice/requirements.txt.\n")
     except (OSError, RuntimeError, UnicodeError) as error:
