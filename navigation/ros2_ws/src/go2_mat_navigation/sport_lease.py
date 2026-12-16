@@ -22,6 +22,12 @@ class SportLease:
     def valid(self):
         return self.lease_id > 0 and self.failure is None and time.monotonic() < self.expires
 
+    def restart(self):
+        """失効・失敗したリースを捨て、次のtick()で取り直す。機体を動かしていない間だけ呼ぶ。"""
+        self.lease_id, self.term = 0, 0.
+        self.expires = self.renew_at = 0.
+        self.pending = self.failure = None
+
     def tick(self):
         if self.failure is not None or not self.publisher.get_subscription_count():
             return
