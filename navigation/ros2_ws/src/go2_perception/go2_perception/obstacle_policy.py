@@ -4,7 +4,7 @@
 - dynamic_labels（既定はperson）の物体が前方の通路を塞いでいれば停止（hold）し、MOVING_OBSTACLEを出す。
   停止に使うのは、カメラ（YOLOの人の領域）とLiDARの点を対応付けて距離が求まった人だけ。
   画像だけ、またはLiDARの前方距離だけでは停止しない（別の物体が近いだけで止まらないため）。
-- 塞ぐ物体がclear_time秒いなくなれば再開し、PATH_CLEARを出す。
+- 停止後は前方の近接物や距離不明の人が残る間も待ち、clear_time秒空けばPATH_CLEARを出す。
 - それ以外の障害物（YOLOが知らない箱も含む）はNav2のcostmapが迂回する。
   turn_guideが推定した迂回の原因地点にstatic_announce_distance以内まで近づいたら、
   近くに人がいない場合だけSTATIC_OBSTACLEを1回出す。
@@ -84,11 +84,11 @@ def person_ahead_distance(detections, labels, config):
     return best
 
 
-def assess(detections, labels, config, person_distance=None):
+def assess(detections, labels, config, person_distance=None, *, holding=False):
     """検出JSON（detections）から(blocking, nearby)を返す。
 
     blocking：停止すべき人がいる。person_distance（person_ahead_distanceを数フレームの中央値で
-    平滑化した、カメラとLiDARを対応付けた人の前方距離）だけで判定する。距離のない人では止まらない。
+    平滑化した前方距離）で停止を開始する。停止中は正面の人の距離が欠けても停止を保つ。
     nearby：静的障害物の通知を控えるべき人がいる。
     """
     width, height = detections.get("width") or 0, detections.get("height") or 0
@@ -99,6 +99,10 @@ def assess(detections, labels, config, person_distance=None):
             continue
         if obj.get("distance_m") is None and (width <= 0 or height <= 0 or len(obj.get("bbox") or []) != 4):
             continue
+        if holding and obj.get("distance_m") is None and in_corridor(
+                obj, width, height, config.center_fraction, config.visible_height_ratio,
+                config.stop_distance, config.corridor_half_width):
+            return True, True
         if in_corridor(obj, width, height, config.visible_center_fraction,
                        config.visible_height_ratio, config.static_announce_distance + 1.0,
                        config.corridor_half_width * 2.0):
@@ -132,7 +136,9 @@ class ObstaclePolicy:
         c = self.config
         if not c.person_stop:
             blocking = False  # 人でも止まらない（カメラは動きに使わない）
-        if blocking:
+        # LiDAR単独では停止を開始しない。人で停止した後だけ、前方の空きを再開条件にする。
+        if blocking or (self.blocked and obstacle_distance is not None
+                        and 0 <= obstacle_distance <= c.front_offset + c.stop_distance):
             self.blocked, self._last_blocking = True, now
         elif self.blocked and now - self._last_blocking >= c.clear_time:
             self.blocked = False

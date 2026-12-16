@@ -50,9 +50,10 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
             costmap.update(width=int(size), height=int(size))
         if 'inflation_layer' in costmap:
             costmap['inflation_layer'].update(inflation_radius=max(radius + .2, .55), cost_scaling_factor=3.0)
-        # Both maps use live LaserScan data for obstacle marking and clearing.
+        # Humble defaults the scan source's height ceiling to 0 m; base_link is above the floor.
         costmap['obstacle_layer'] = dict(plugin='nav2_costmap_2d::ObstacleLayer', enabled=True,
             observation_sources='scan', scan=dict(topic=scan_topic, data_type='LaserScan',
+                max_obstacle_height=2.0, observation_persistence=.3,
                 marking=True, clearing=True, obstacle_max_range=8.0, raytrace_max_range=10.0,
                 obstacle_min_range=.1, raytrace_min_range=.1, inf_is_valid=True))
         costmap['plugins'] = (['static_layer'] if key == 'global_costmap' or blank_map else []) + ['obstacle_layer', 'inflation_layer']

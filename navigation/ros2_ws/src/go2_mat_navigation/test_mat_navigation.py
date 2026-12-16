@@ -28,6 +28,23 @@ class TravelLimitsTest(unittest.TestCase):
         self.assertIsNone(final_heading([(0., 0.), (0.01, 0.)]))
         self.assertIsNone(final_heading([(0., 0.)]))
 
+    def test_scan_accepts_go2_base_height_in_both_costmaps(self):
+        import start_nav2
+        params = {key: {'ros__parameters': {}} for key in (
+            'amcl', 'bt_navigator', 'controller_server', 'planner_server', 'velocity_smoother', 'behavior_server')}
+        params['controller_server']['ros__parameters'].update(
+            progress_checker={}, goal_checker_plugins=[], FollowPath={})
+        params['planner_server']['ros__parameters']['planner_plugins'] = []
+        maps = ('local_costmap', 'global_costmap')
+        for key in maps:
+            params[key] = {key: {'ros__parameters': {}}}
+        start_nav2.configure(params, '/scan', '/odom', .4)
+        for key in maps:
+            with self.subTest(costmap=key):
+                scan = params[key][key]['ros__parameters']['obstacle_layer']['scan']
+                self.assertLessEqual(scan.get('min_obstacle_height', 0.), .32)
+                self.assertGreaterEqual(scan.get('max_obstacle_height', 0.), .32)
+
     def test_nav2_arrival_ignores_heading(self):
         import start_nav2
         self.assertGreaterEqual(start_nav2.YAW_GOAL_TOLERANCE, 3.14)

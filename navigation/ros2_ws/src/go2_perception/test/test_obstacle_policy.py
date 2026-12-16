@@ -115,8 +115,11 @@ def test_person_stops_instead_of_slow_announcement():
     events = policy.update(0.0, True, True, True, obstacle_distance=0.6)
     assert events == [MOVING_OBSTACLE]
     assert policy.blocked and policy.slow
-    # 人が去っても、人を見た直後は「ゆっくり進みます」とは言わない（再開の案内がある）。
-    assert policy.update(CONFIG.clear_time, True, False, False, obstacle_distance=0.6) == [PATH_CLEAR]
+    # 人の検出が途切れても、停止距離内に物体が残っている間は再開しない。
+    assert policy.update(CONFIG.clear_time, True, False, False, obstacle_distance=0.6) == []
+    assert policy.blocked
+    assert policy.update(CONFIG.clear_time + .1, True, False, False, obstacle_distance=2.) == []
+    assert policy.update(2 * CONFIG.clear_time, True, False, False, obstacle_distance=2.) == [PATH_CLEAR]
 
 
 def test_slow_announcement_respects_cooldown_and_navigation():
