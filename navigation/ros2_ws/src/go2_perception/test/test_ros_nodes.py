@@ -343,6 +343,21 @@ def test_arbiter_holds_for_person_and_announces_events_only_while_navigating():
         node._receive("detections", String(data='{"width": 640, "height": 480, "objects": []}'))
         node._policy._last_blocking -= 10
         node._tick()
+        assert node._hold_pub.messages[-1].data is True
+        node._received["proximity"] = float("-inf")
+        node._policy._last_blocking -= 10
+        node._tick()
+        assert node._hold_pub.messages[-1].data is True
+        node._receive("proximity", String(data='{"status": "OK", "sectors": {"front": {"distance_m": 2.0}}}'))
+        node._receive("detections", String(data=json.dumps(person())))
+        node._policy._last_blocking -= 10
+        node._tick()
+        assert node._hold_pub.messages[-1].data is True
+        node._receive("detections", String(data='{"width": 640, "height": 480, "objects": []}'))
+        node._tick()
+        assert node._hold_pub.messages[-1].data is True
+        node._policy._last_blocking -= 10
+        node._tick()
         assert [m.data for m in node._event_pub.messages] == ["MOVING_OBSTACLE", "PATH_CLEAR"]
         assert node._hold_pub.messages[-1].data is False
     finally:

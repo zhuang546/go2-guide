@@ -81,7 +81,10 @@ class ObstacleArbiter(Node):
             status = "OK"
             person_distance = self._person_filter.update(
                 person_ahead_distance(detections, self._labels, self._config))
-            blocking, nearby = assess(detections, self._labels, self._config, person_distance)
+            blocking, nearby = assess(detections, self._labels, self._config, person_distance,
+                                      holding=self._policy.blocked)
+            if self._policy.blocked and (proximity is None or proximity.get("status") != "OK"):
+                blocking = True
         executing = navigation is not None and navigation.get("navigation") == "EXECUTING"
         obstacle = navigation.get("detour_obstacle") if navigation is not None else None
         detour = None
