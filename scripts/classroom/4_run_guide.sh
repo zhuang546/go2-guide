@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # [수업용 머신 / 시연할 때마다] 컨테이너 안에서 Go2 안내（scripts/run_guide.sh）를 실행한다。
-#   bash scripts/classroom/4_run_guide.sh G07 G03 --plan-only   # 경로 계산·RViz만（기체는 움직이지 않음）
-#   bash scripts/classroom/4_run_guide.sh G07 G03               # 실제 주행
-#   bash scripts/classroom/4_run_guide.sh G07 G03 --dry-run    # Go2 없이 확인（실행할 명령만 표시）
+# 이 머신에는 ROS 2가 없으므로 scripts/run_guide.sh를 직접 실행하지 않고 이 스크립트를 쓴다。
+#   bash scripts/classroom/4_run_guide.sh D10                   # 음성 대화 모드: 대기 → 호출 → 행선지 확인 → 주행（반복）
+#   bash scripts/classroom/4_run_guide.sh D10 --plan-only       # 같은 흐름으로 경로 계산·RViz만（기체는 움직이지 않음）
+#   bash scripts/classroom/4_run_guide.sh D10 J23               # 대화 없이 D10에서 J23으로 주행
+#   bash scripts/classroom/4_run_guide.sh D10 --dry-run         # Go2 없이 확인（실행할 명령만 표시）
+# 음성 대화 화면은 이 머신의 Chrome/Edge에서 http://127.0.0.1:8765（README 4번 참고）。
 #   GO2_SOFTWARE_GL=1 bash scripts/classroom/4_run_guide.sh ... # RViz 화면이 깨지거나 뜨지 않을 때
 # 옵션은 run_guide.sh와 같다（--help）。종료는 Ctrl+C。
 # 터미널 창을 닫아도 컨테이너에 Ctrl+C와 같은 신호를 보내 안내 프로그램（로봇）을 멈춘다。
