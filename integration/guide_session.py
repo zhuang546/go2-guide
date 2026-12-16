@@ -51,9 +51,13 @@ REPLY_TIMEOUT = 5.0    # 目的地を送ってから、ナビゲーションの�
 FINAL_WAIT = 20.0      # 到着・中止の案内を読み終えるのを待つ時間[s]
 WATCH_PERIOD = 1.0     # Go2との接続とナビゲーションを確かめる間隔[s]
 MAX_EVENTS = 200       # 画面が開いていない間にためておくイベントの上限
-# 日本語だけの対話で使う音声認識。既定のgpt-4o-mini-transcribeは言語の指定に従わず、2026-12-16の実機では
-# 「ロボット」を「Robotto」「Hej, roboto.」「阿婆家」と書いた。Whisperは指定した言語の文字で書く。
-JA_STT_MODEL = "openai/whisper-large-v3"
+# 日本語だけの対話で使う音声認識（interaction/LLM/.env の OPENROUTER_STT_MODEL で変更できる）。2026-12-16の実機で、
+# 既定のgpt-4o-mini-transcribeは言語の指定に従わず「ロボット」を「Robotto」「Hej, roboto.」「阿婆家」と書き、
+# openai/whisper-large-v3は日本語で書くが、無音や雑音に「ありがとうございました」などを作り出した。
+JA_STT_MODEL = "elevenlabs/scribe-v2"
+# 音声認識が無音・雑音から作り出しやすい文。これだけの発話は聞こえなかったものとして扱う。
+NOISE_PHRASES = frozenset({"ありがとうございました", "ありがとうございます", "ご視聴ありがとうございました",
+                           "ご視聴ありがとうございます", "ご清聴ありがとうございました", "ご清聴ありがとうございます"})
 # 呼びかけを聞き分けるopenWakeWordのモデル（interaction/LLM/hotword.py。英語の呼びかけのみ）。
 # interaction/LLM/.env の WAKE_MODEL で選ぶ（例 hey_jarvis、alexa、複数はカンマ区切り。off で音声認識による判定に戻す）。
 WAKE_MODELS = "hey_jarvis,alexa"
@@ -128,8 +132,17 @@ def fixed_phrases(destinations, language):
     return texts + [messages[key] for key in ("retry", "unheard", "canceled", "rejected", "unknown", "sleep")]
 
 
+def clean_transcript(text: str) -> str:
+    """音声認識の結果から、音の説明（「(拍手)」「[音楽]」など）と、雑音から作り出された決まり文句を除く。"""
+    text = re.sub(r"[（(\[［【][^）)\]］】]*[）)\]］】]|♪", "", text).strip()
+    return "" if re.sub(r"[\W_]", "", text) in NOISE_PHRASES else text
+
+
 class SpeechCache:
-    """同じ文の音声合成を繰り返さない。決まった文を待たせずに話すため、OpenRouterのクライアントにかぶせて使う。"""
+    """同じ文の音声合成を繰り返さない。決まった文を待たせずに話すため、OpenRouterのクライアントにかぶせて使う。
+
+    音声認識の結果もここで整える（clean_transcript）。
+    """
 
     def __init__(self, client, limit: int = 64):
         self._client, self._limit = client, limit
@@ -137,6 +150,9 @@ class SpeechCache:
 
     def __getattr__(self, name):
         return getattr(self._client, name)  # chat・transcribeなどはそのまま
+
+    async def transcribe(self, recording, audio_format):
+        return clean_transcript(await self._client.transcribe(recording, audio_format))
 
     async def synthesize(self, text, *, language="ja"):
         key = (language, text)

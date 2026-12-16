@@ -10,7 +10,8 @@
 - 呼びかけ：openWakeWordで「Hey Jarvis」「Alexa」を聞き分けます（英語の呼びかけのみ）。`interaction/LLM/.env`の
   `WAKE_MODEL`（例 `hey_jarvis`。`off`で音声認識による判定）と`WAKE_THRESHOLD`（既定0.5）で変えます。
 - 行き先：`guide_places.json`に名前・別名・マット番号を書きます（現在は「トイレ」=J23）。対話は日本語のみです。
-- 音声認識は`openai/whisper-large-v3`（日本語を指定）。`OPENROUTER_STT_MODEL`で変えられます。
+- 音声認識は`elevenlabs/scribe-v2`（日本語を指定）。`interaction/LLM/.env`の`OPENROUTER_STT_MODEL`で変えられます
+  （例 `openai/whisper-large-v3`。無音から「ありがとうございました」などを作り出しやすい）。
 - 画面は同時に1つだけ使えます（新しく開いた画面が有効）。対話の記録は`go2_mat_navigation/logs/guide_session_*.log`。
 
 ```bash
