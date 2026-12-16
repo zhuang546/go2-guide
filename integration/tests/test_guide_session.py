@@ -304,6 +304,13 @@ def test_go2_does_not_answer_its_own_voice():
     run(scenario)
 
 
+def test_noise_phrases_and_sound_tags_are_removed_from_transcripts():
+    from integration.guide_session import clean_transcript
+    assert clean_transcript("ご清聴ありがとうございます。") == "" and clean_transcript("ありがとうございました") == ""
+    assert clean_transcript("(拍手)") == "" and clean_transcript("［音楽］はい、お願いします") == "はい、お願いします"
+    assert clean_transcript("トイレに行きたいです、ありがとうございます") == "トイレに行きたいです、ありがとうございます"
+
+
 def test_go2_answers_in_japanese_only():
     async def scenario():
         session, link, speaker = make(answer("こんにちは。"))

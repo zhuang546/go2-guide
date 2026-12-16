@@ -138,6 +138,12 @@ _go2_env_main() {
     export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
     _go2_resolve_nic
 
+    # HTTPプロキシが設定されたPC（大学のネットワーク。WSLはWindowsの設定を引き継ぐ）では、Go2への接続要求
+    # （http://<Go2>:9991/con_notify）までプロキシへ送られ、503で失敗する。Go2と自分のPCはプロキシを通さない。
+    local direct="${GO2_ROBOT_IP:-192.168.123.161},${GO2_SUBNET_PREFIX:-192.168.123.}0/24,127.0.0.1,localhost"
+    export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$direct"
+    export no_proxy="${no_proxy:+$no_proxy,}$direct"
+
     local install="${GO2_COLCON_BASE:-$repo/navigation/ros2_ws}/install"
     if [[ -f "$install/setup.bash" ]]; then
         # shellcheck disable=SC1091
