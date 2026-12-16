@@ -45,6 +45,57 @@ class TravelLimitsTest(unittest.TestCase):
                 self.assertLessEqual(scan.get('min_obstacle_height', 0.), .32)
                 self.assertGreaterEqual(scan.get('max_obstacle_height', 0.), .32)
 
+    def nav2_params(self, **options):
+        import start_nav2
+        params = {key: {'ros__parameters': {}} for key in (
+            'amcl', 'bt_navigator', 'controller_server', 'planner_server', 'velocity_smoother', 'behavior_server')}
+        params['controller_server']['ros__parameters'].update(
+            progress_checker={}, goal_checker_plugins=[], FollowPath={})
+        params['planner_server']['ros__parameters']['planner_plugins'] = []
+        for key in ('local_costmap', 'global_costmap'):
+            params[key] = {key: {'ros__parameters': {}}}
+        return start_nav2.configure(params, '/scan', '/odom', .35, blank_map=True, **options)
+
+    def test_far_points_do_not_enter_the_costmaps(self):
+        # 遠い点（床の誤検出や無関係な物）で経路が遠回り・計画失敗にならないよう、近くだけを見る。
+        params = self.nav2_params()
+        for key in ('local_costmap', 'global_costmap'):
+            with self.subTest(costmap=key):
+                costmap = params[key][key]['ros__parameters']
+                scan = costmap['obstacle_layer']['scan']
+                self.assertLessEqual(scan['obstacle_max_range'], 4.)
+                self.assertGreater(scan['raytrace_max_range'], scan['obstacle_max_range'])
+                self.assertEqual(costmap['plugins'], ['static_layer', 'obstacle_layer', 'inflation_layer'])
+
+    def test_live_obstacles_can_be_left_out_of_the_costmaps(self):
+        params = self.nav2_params(live_obstacles=False)
+        for key in ('local_costmap', 'global_costmap'):
+            with self.subTest(costmap=key):
+                self.assertEqual(params[key][key]['ros__parameters']['plugins'], ['static_layer', 'inflation_layer'])
+
+    def test_path_is_kept_until_blocked_and_retries_outlast_a_waiting_person(self):
+        import xml.etree.ElementTree as ElementTree
+        from pathlib import Path
+        tree = ElementTree.parse(Path(__file__).with_name('config') / 'navigate_mat.xml').getroot()
+        recovery = tree.find('BehaviorTree/RecoveryNode')
+        self.assertGreaterEqual(int(recovery.get('number_of_retries')), 20)
+        replanning = recovery.find('PipelineSequence/RateController/Fallback')
+        self.assertIsNotNone(replanning.find('ReactiveSequence/IsPathValid'))   # 経路が塞がれるまで計算し直さない
+        self.assertIsNotNone(replanning.find('ComputePathToPose'))
+        recovering = list(recovery)[1]
+        self.assertEqual([node.tag for node in recovering], ['ForceSuccess', 'ForceSuccess', 'Wait'])
+        self.assertEqual(len(recovering.findall('ForceSuccess/ClearEntireCostmap')), 2)
+
+    def test_nearest_scan_points_are_reported_for_diagnosis(self):
+        from motion_guard import nearest_returns
+        ranges = [math.inf] * 8
+        ranges[4], ranges[6], ranges[1] = 1.2, .39, .05     # 正面1.2 m、左後ろ寄り0.39 m、range_min未満は無視
+        around, front = nearest_returns(ranges, -math.pi, math.pi / 4, .15, 10.)
+        self.assertAlmostEqual(around[0], .39)
+        self.assertAlmostEqual(around[1], 90.)
+        self.assertEqual((round(front[0], 2), round(front[1])), (1.2, 0))
+        self.assertEqual(nearest_returns([math.inf, math.nan], 0., .1, .15, 10.), (None, None))
+
     def test_nav2_arrival_ignores_heading(self):
         import start_nav2
         self.assertGreaterEqual(start_nav2.YAW_GOAL_TOLERANCE, 3.14)

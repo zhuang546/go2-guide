@@ -37,7 +37,7 @@
     turn_angle_deg: 30.0     # これを超えるずれを左折・右折とする
     arrive_distance: 0.5     # 残りの経路がこれ以下ならARRIVING
     rate: 5.0
-    path_timeout: 3.0
+    path_timeout: 0.0        # 経路をこの秒数受け取らなければ捨てる。0は捨てない（経路は塞がれたときだけ計算し直すため）
     navigation_timeout: 3.0
     motion_timeout: 0.5
     tf_timeout: 0.5

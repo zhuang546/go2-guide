@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import signal
 import sys
@@ -79,8 +80,12 @@ def main(argv=None):
                                                *tf_args, '--frame-id', 'base_link', '--child-frame-id', frame])
             children.start('go2_restamp.py', ['--cloud-topic', profile['cloud_topic'], '--odom-topic', profile['odom_topic']])
             children.start('native_odometry_tf.py', ['--odom-topic', RESTAMPED_ODOM])
+            # 現場で調整できるよう、床からの高さの下限と機体自身を除く距離は環境変数で替えられる
+            # （scripts/go2_local.env に書ける）。既定は床（z≈-0.365）+約0.10 mと0.15 m。
             children.start('start_scan.py', ['--cloud-topic', RESTAMPED_CLOUD, '--scan-topic', args.scan_topic,
-                                             '--min-height', '-0.26', '--max-height', '0.60'])
+                                             '--min-height', os.environ.get('GO2_SCAN_MIN_HEIGHT', '-0.26'),
+                                             '--max-height', '0.60',
+                                             '--range-min', os.environ.get('GO2_SCAN_RANGE_MIN', '0.15')])
         check_navigation_start(args.scan_topic)
         for name, arguments in items:
             children.start(name, arguments)

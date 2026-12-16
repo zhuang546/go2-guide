@@ -188,6 +188,18 @@ def test_tf_failure_replaces_previous_guidance_and_odom_is_independent(guide):
     assert json.loads(guide._status_pub.messages[-1].data)["motion"] == "UNKNOWN"
 
 
+def test_plan_is_kept_while_executing_when_path_timeout_is_off(guide):
+    # 経路が塞がれたときだけ計算し直すNav2の設定では、同じ経路を何秒も使い続ける。
+    guide._path_timeout = 0.0
+    status(guide, 2)
+    plan(guide)
+    guide._path.header.stamp.sec -= 10
+    guide._path_time -= 10
+    guide._tick()
+    assert guide._publisher.messages[-1].data != "PATH_STALE"
+    assert guide._path is not None
+
+
 def test_stale_plan_and_navigation_are_invalidated(guide):
     status(guide, 2)
     plan(guide)

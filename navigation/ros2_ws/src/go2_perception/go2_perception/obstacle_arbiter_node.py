@@ -43,6 +43,7 @@ class ObstacleArbiter(Node):
         self._person_filter = DistanceFilter(p("person_distance_frames", 3))
         self._data = {name: None for name in INPUTS}
         self._received = {name: float("-inf") for name in INPUTS}
+        self._logged = None  # 直近にログへ出した(停止, 減速)
         self._event_pub = self.create_publisher(String, "guide_event", 10)
         self._hold_pub = self.create_publisher(Bool, "hold", 10)
         self._speed_pub = self.create_publisher(Float32, "speed_scale", 10)
@@ -99,6 +100,17 @@ class ObstacleArbiter(Node):
         hold = self._policy.blocked or camera_hold
         self._hold_pub.publish(Bool(data=hold))
         self._speed_pub.publish(Float32(data=float(self._policy.speed_scale)))
+        # 停止・減速が切り替わるたびに、判断に使った値を残す（走行後に「なぜ止まった・遅くなったか」を確かめる）。
+        if (hold, self._policy.slow) != self._logged:
+            self._logged = (hold, self._policy.slow)
+
+            def meters(value):
+                return "なし" if value is None else f"{value:.2f}m"
+
+            self.get_logger().info(
+                f"判断：停止={'する' if hold else 'しない'} 減速={'する' if self._policy.slow else 'しない'}"
+                f" | 人={meters(person_distance)} LiDAR正面={meters(front)}"
+                f" 迂回地点={meters(detour[2] if detour is not None else None)} カメラ={status}")
         self._status_pub.publish(String(data=json.dumps({
             "status": status, "hold": hold, "person_hold": self._policy.blocked, "camera_hold": camera_hold,
             "person_stop": self._config.person_stop, "slow": self._policy.slow,

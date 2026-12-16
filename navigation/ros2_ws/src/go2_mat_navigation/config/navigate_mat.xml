@@ -1,13 +1,39 @@
+<!--
+  経路は最初に1回計算し、その経路がcostmapの障害物で塞がれたとき（またはgoalが替わったとき）だけ計算し直す。
+  毎秒計算し直すと、障害物の見え方が変わるたびに経路が左右に入れ替わり、機体がその場で向きを変え続けた
+  （2026-12-16実機：人の前で止まっている約40秒の間に、経路の向きが9回以上入れ替わった）。
+
+  経路が無い・進めない場合は、costmapを消して3秒待ってからやり直す。古い障害物の跡で塞がれたままに
+  ならないよう、今見えている障害物だけで計算し直す（消す処理が時間切れになっても走行は中止しない）。
+  やり直しは走行全体で30回まで
+  （2026-12-16実機：5回では、人の通過待ちの間に使い切って走行が中止された）。
+-->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <RecoveryNode number_of_retries="5" name="NavigateWithObservedObstacles">
+    <RecoveryNode number_of_retries="30" name="NavigateWithObservedObstacles">
       <PipelineSequence name="ReplanAndFollow">
         <RateController hz="1.0">
-          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+          <Fallback name="ReplanOnlyWhenBlocked">
+            <ReactiveSequence name="KeepCurrentPath">
+              <Inverter>
+                <GlobalUpdatedGoal/>
+              </Inverter>
+              <IsPathValid path="{path}"/>
+            </ReactiveSequence>
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+          </Fallback>
         </RateController>
         <FollowPath path="{path}" controller_id="FollowPath"/>
       </PipelineSequence>
-      <Wait wait_duration="3"/>
+      <Sequence name="ClearAndWait">
+        <ForceSuccess>
+          <ClearEntireCostmap name="ClearLocalCostmap" service_name="local_costmap/clear_entirely_local_costmap"/>
+        </ForceSuccess>
+        <ForceSuccess>
+          <ClearEntireCostmap name="ClearGlobalCostmap" service_name="global_costmap/clear_entirely_global_costmap"/>
+        </ForceSuccess>
+        <Wait wait_duration="3"/>
+      </Sequence>
     </RecoveryNode>
   </BehaviorTree>
 </root>
