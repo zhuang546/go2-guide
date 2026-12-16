@@ -40,39 +40,19 @@ def _tool(name, description, **properties):
 
 TOOLS = [
     _tool("list_destinations", "案内できる場所のID、正式名、別名を取得する。"),
-    _tool("propose_destination", "利用者が希望する場所を一つ提案し、読み上げによる確認を求める。",
+    _tool("propose_destination", "利用者が希望する場所を一つ提案する。成功するとプログラムが確認の質問を読み上げる。",
           destination_id="登録済みの案内先のID、正式名、または別名。"),
-    _tool("confirm_destination", "読み上げた場所への明確な同意を受け取り、案内を依頼する。",
-          proposal_id="実行時データの active_confirmation にある現在の確認ID。"),
+    _tool("confirm_destination", "確認待ちの行き先へ行くことに利用者が同意したときに、案内を依頼する。",
+          destination_id="利用者が同意した行き先のID。実行時データの pending_destination と同じ場所。"),
     _tool("cancel_destination", "利用者の希望に応じて、確認待ちの行き先を取り消す。"),
 ]
-ACTIONS = {"propose_destination", "confirm_destination", "cancel_destination"}
-JAPANESE_YES = re.compile(
-    r"(?:はい|ええ|うん|そうです|いいですよ)+"
-    r"|(?:(?:はい|ええ|うん|そうです)+)?(?:(?:そこ|そちら|その場所|¤)(?:まで|へ|に|で)|それで)?"
-    r"(?:よろしくお願いします|お願いします|案内してください|連れて行ってください)"
-)
-CHINESE_YES = re.compile(
-    r"(?:好的?|可以|是的|[对對]的?|[没沒][问問][题題]|行)+"
-    r"|(?:(?:好的?|可以|是的|[对對]的?|[没沒][问問][题題]|行)+)?"
-    r"(?:拜[托託]了?|就去(?:¤|那[里裡儿兒])?吧?|[请請][带帶]我去(?:¤|那[里裡儿兒])|就那[里裡儿兒]吧?)"
-)
-ENGLISH_YES = re.compile(
-    r"(?:yes|yeah|sure|okay|ok|absolutely)(?: please| thank you| please do| go ahead)?"
-    r"|please do|go ahead"
-    r"|(?:(?:yes|yeah|sure|okay|ok) )?(?:please )?(?:take|guide) me (?:to ¤|there)(?: please)?"
-)
-REFUSAL = re.compile(
-    r"いいえ|結構です|[要い]りません|必要ありません|不要|行かない|案内はいい|やめ|キャンセル|"
-    r"不用|不去|不行|不可以|不需要|不必|先别|先別|取消|算了|\b(?:no|nope|cancel|stop|don['’]t|do not)\b"
-)
+# With an always-open microphone the model also decides whether an utterance was meant for the robot.
+OPEN_MICROPHONE_TOOLS = [
+    *TOOLS,
+    _tool("ignore_utterance", "Go2に向けられていない発話や、意味をなさない音声認識結果に、何も答えずにおく。"),
+]
+ACTIONS = {"propose_destination", "confirm_destination", "cancel_destination", "ignore_utterance"}
 STT_INTRO = re.compile(r"^(?:(?:ご視聴\s*)?ありがとうござい(?:ました|ます)[\s、。,.!！]*)+")
-DESTINATION_QUESTION = re.compile(
-    r"(?:行ける|案内できる)(?:場所|地点|時点)(?:を?教えて(?:ください|くれますか)?|は(?:どこですか)?)"
-    r"|(?:どこ|どちら)(?:に|へ|まで)?(?:行ける|行けますか|案内できますか)"
-    r"|(?:能|可以)去(?:哪[里裡儿兒]|哪些(?:地方|地点|地點))"
-    r"|(?:有)?哪些(?:地方|地点|地點)(?:能|可以)去"
-)
 TOOL_MARKUP = re.compile(
     r"<\s*/?\s*(?:assistant|analysis|tool(?:_code|_calls?|_response|_result)?|function_call)\b"
     r"|<\|(?:im_(?:start|end)|assistant|system|tool|user)\|>|\bdefault_api\s*[.:]",
@@ -107,7 +87,7 @@ class State(str, Enum):
 
 @dataclass(frozen=True)
 class Confirmation:
-    id: str
+    """The question for `destination` has been heard, and an answer counts until `deadline`."""
     destination: Destination
     deadline: float
 
@@ -115,26 +95,29 @@ class Confirmation:
 @dataclass
 class Turn:
     active: Confirmation | None
-    has_affirmation: bool
-    refused: bool = False
-    list_question: bool = False
     proposed: Destination | None = None
     listed: bool = False
     canceled: bool = False
-    confirmation_requested: bool = False
+    ask_again: bool = False
+    ignored: bool = False
     receipt: str | None = None
 
+    @property
+    def acted(self) -> bool:
+        return bool(self.proposed or self.canceled or self.ask_again or self.ignored or self.receipt is not None)
 
-def system_message(prompt: str, confirmation: Confirmation | None = None, *, has_affirmation: bool = False, language: str = "ja") -> dict:
-    active = None
-    if confirmation is not None:
-        active = {
-            "proposal_id": confirmation.id,
-            "destination_id": confirmation.destination.id,
-            "name": destination_name(language, confirmation.destination.name, confirmation.destination.id),
-            "has_affirmation": has_affirmation,
-        }
-    context = json.dumps({"active_confirmation": active, "response_language": language}, ensure_ascii=False)
+
+def system_message(
+    prompt: str, pending: Destination | None = None, *, language: str = "ja", open_microphone: bool = False,
+) -> dict:
+    data = None
+    if pending is not None:
+        data = {"destination_id": pending.id, "name": destination_name(language, pending.name, pending.id)}
+    context = json.dumps({
+        "pending_destination": data,
+        "response_language": language,
+        "microphone": "always_on" if open_microphone else "push_to_talk",
+    }, ensure_ascii=False)
     return {"role": "system", "content": f"{prompt.strip()}\n\n# 実行時データ\n\n{context}"}
 
 
@@ -147,6 +130,7 @@ class Dialogue:
         submit: Callable[[Destination, str], Awaitable[str]],
         *,
         confirmation_timeout: float = 30,
+        open_microphone: bool = False,
     ) -> None:
         self._destinations = {destination.id: destination for destination in destinations}
         if not self._destinations or len(self._destinations) != len(destinations):
@@ -157,6 +141,8 @@ class Dialogue:
         self._speak = speak
         self._submit = submit
         self._timeout = confirmation_timeout
+        self._open_microphone = open_microphone
+        self._tools = OPEN_MICROPHONE_TOOLS if open_microphone else TOOLS
         self._prompt = PROMPT_PATH.read_text(encoding="utf-8")
         self._opening: list[dict] = []
         self._history: deque[list[dict]] = deque(maxlen=8)
@@ -191,13 +177,18 @@ class Dialogue:
                 self._opening.append({"role": "assistant", "content": greeting})
             self.state = State.CHOOSE
 
-    async def on_text(self, text: str, *, received_at: float | None = None) -> None:
-        """Run a turn, using the server's receipt time when speech was transcribed."""
+    async def on_text(self, text: str, *, received_at: float | None = None) -> bool:
+        """Run a turn, using the server's receipt time when speech was transcribed.
+
+        Return False when the utterance was left unanswered because it was not meant for the robot.
+        """
         text = text.strip()
         if not text or self.state not in {State.CHOOSE, State.CONFIRM}:
-            return
+            return True
         if received_at is None:
             received_at = time.monotonic()
+        before = self.state, self.language, self._confirmation
+        # Agreement counts only in the utterance that follows the question, and only for a while.
         active, self._confirmation = self._confirmation, None
         if active and received_at >= active.deadline:
             active = None
@@ -205,21 +196,25 @@ class Dialogue:
         text = STT_INTRO.sub("", text).strip() or text
         self.language = reply_language(text, self.language)
         candidate = self._candidate
-        refused = bool(REFUSAL.search(unicodedata.normalize("NFKC", text).casefold()))
-        has_affirmation = candidate is not None and not refused and self._can_confirm(text, candidate)
-        question = unicodedata.normalize("NFKC", text).rstrip(" 。.!?")
-        turn = Turn(active, has_affirmation, refused, list_question=bool(DESTINATION_QUESTION.fullmatch(question)))
+        turn = Turn(active)
         messages = [{"role": "user", "content": text}]
         self.state = State.PROCESSING
         try:
             reply = await self._model_turn(turn, messages)
         except (RuntimeError, ValueError, TimeoutError):
             reply = None
+        if turn.ignored:
+            # Someone else's talk is not the user's answer: the question still stands.
+            self.state, self.language, self._confirmation = before
+            return False
 
         next_state = State.CHOOSE
-        reask = candidate if has_affirmation and not turn.canceled else None
-        pending = turn.proposed or reask
-        if turn.receipt is not None or turn.canceled or turn.refused:
+        pending = turn.proposed
+        # Ask again rather than lose the destination when the answer came too late to count,
+        # or when the model failed while the user was answering the question.
+        if turn.ask_again or (active is not None and reply is None and not turn.acted):
+            pending = candidate
+        if turn.receipt is not None or turn.canceled:
             self._candidate = None
         if turn.proposed is not None:
             self._candidate = turn.proposed
@@ -227,21 +222,17 @@ class Dialogue:
             speech, next_state = self._receipt(turn)
         elif pending is not None:
             speech = self._message("confirm", name=self._name(pending))
-        elif turn.canceled or (turn.refused and candidate is not None):
+        elif turn.canceled:
             speech = self._message("canceled")
-        elif (turn.listed and reply is None) or (
-            turn.list_question and (reply is None or any(self._name(place) not in reply for place in self._destinations.values()))
-        ):
+        elif turn.listed and reply is None:
             speech = self._message("list", names=self._names())
-        elif turn.confirmation_requested:
-            speech = self._message("confirm_failed")
         else:
             speech = reply or self._message("retry")
 
         if await self._play(speech):
             messages.append({"role": "assistant", "content": speech})
             if pending is not None and turn.receipt is None:
-                self._confirmation = Confirmation(uuid4().hex, pending, time.monotonic() + self._timeout)
+                self._confirmation = Confirmation(pending, time.monotonic() + self._timeout)
                 next_state = State.CONFIRM
         if next_state in {State.COMPLETE, State.UNKNOWN}:
             self._history.clear()
@@ -249,22 +240,23 @@ class Dialogue:
         else:
             self._history.append(messages)
         self.state = next_state
+        return True
 
     async def _model_turn(self, turn: Turn, messages: list[dict]) -> str | None:
-        context = [system_message(self._prompt, turn.active, has_affirmation=turn.has_affirmation, language=self.language), *self._opening]
+        def system(prompt):
+            return system_message(prompt, self._candidate, language=self.language, open_microphone=self._open_microphone)
+
+        context = [system(self._prompt), *self._opening]
         for previous in self._history:
             context.extend(previous)
         for _ in range(MAX_MODEL_CALLS):
-            message = await self._chat([*context, *messages], TOOLS)
+            message = await self._chat([*context, *messages], self._tools)
             calls = message.get("tool_calls") or []
             text = message.get("content")
             internal_text = isinstance(text, str) and TOOL_MARKUP.search(text)
             if not calls:
                 if internal_text:
-                    context[0] = system_message(
-                        f"{self._prompt}\n\n{TOOL_RETRY}", turn.active,
-                        has_affirmation=turn.has_affirmation, language=self.language,
-                    )
+                    context[0] = system(f"{self._prompt}\n\n{TOOL_RETRY}")
                     continue
                 if isinstance(text, str) and text.strip() and reply_language(text, self.language) == self.language:
                     return text.strip()[:500]
@@ -273,8 +265,8 @@ class Dialogue:
                 message = {**message, "content": None}
             results = await self._call_tools(calls, turn)
             messages.extend([message, *results])
-            if turn.receipt is not None:
-                return None
+            if turn.acted:
+                return None  # the program announces the outcome in fixed words
         return None
 
     async def _call_tools(self, calls: list[dict], turn: Turn) -> list[dict]:
@@ -287,8 +279,6 @@ class Dialogue:
             raise RuntimeError("OpenRouter returned invalid tool calls.") from None
 
         conflicting = sum(name in ACTIONS for name in names) > 1
-        if "confirm_destination" in names:
-            turn.confirmation_requested = True
         results = []
         for call, call_id, name in zip(calls, ids, names):
             try:
@@ -312,27 +302,21 @@ class Dialogue:
                 for place in self._destinations.values()
             ]
             return {"status": "ok", "destinations": places}
-        if name in ACTIONS and turn.list_question:
-            return {"status": "error", "reason": "destination_list_question"}
-        if name in ACTIONS and (turn.proposed or turn.canceled or turn.receipt is not None):
+        if name in ACTIONS and turn.acted:
             return {"status": "error", "reason": "one_destination_action_per_utterance"}
         if name == "propose_destination" and set(arguments) == {"destination_id"}:
-            proposed = self._resolve_destination(arguments["destination_id"])
-            if turn.has_affirmation and proposed is not self._candidate:
-                return {"status": "error", "reason": "affirmation_refers_to_current_destination"}
-            if turn.refused and proposed is not None and proposed is self._candidate:
-                return {"status": "error", "reason": "destination_was_declined"}
-            turn.proposed = proposed
+            turn.proposed = self._resolve_destination(arguments["destination_id"])
             if turn.proposed is not None:
                 return {"status": "proposed", "name": self._name(turn.proposed), "confirmation": "program_will_ask"}
             return {"status": "error", "reason": "unknown_destination"}
+        if name == "ignore_utterance" and not arguments and self._open_microphone:
+            turn.ignored = True
+            return {"status": "ignored"}
         if name == "cancel_destination" and not arguments:
-            if turn.has_affirmation:
-                return {"status": "error", "reason": "affirmation_refers_to_current_destination"}
             turn.canceled = self._candidate is not None
             return {"status": "canceled" if turn.canceled else "no_pending_destination"}
-        if name == "confirm_destination" and set(arguments) == {"proposal_id"}:
-            return await self._confirm(arguments, turn)
+        if name == "confirm_destination" and set(arguments) == {"destination_id"}:
+            return await self._confirm(arguments["destination_id"], turn)
         return {"status": "error", "reason": "unavailable_tool_or_invalid_arguments"}
 
     def _resolve_destination(self, label: object) -> Destination | None:
@@ -345,20 +329,24 @@ class Dialogue:
         ]
         return matches[0] if len(matches) == 1 else None
 
-    async def _confirm(self, arguments: dict, turn: Turn) -> dict:
-        active = turn.active
-        if active is None or arguments["proposal_id"] != active.id:
-            return {"status": "error", "reason": "no_matching_active_confirmation"}
-        if not turn.has_affirmation:
-            return {"status": "error", "reason": "explicit_confirmation_required"}
+    async def _confirm(self, label: object, turn: Turn) -> dict:
+        pending = self._candidate
+        if pending is None:
+            return {"status": "error", "reason": "no_pending_destination"}
+        if self._resolve_destination(label) is not pending:
+            return {"status": "error", "reason": "not_the_pending_destination", "pending": self._name(pending)}
+        if turn.active is None:
+            # The user has not just heard the question, so the program reads it out once more.
+            turn.ask_again = True
+            return {"status": "asking_again", "name": self._name(pending)}
 
         self.state = State.SUBMITTING
         try:
-            outcome = await self._submit(active.destination, f"dialogue-{active.id}")
+            outcome = await self._submit(turn.active.destination, f"dialogue-{uuid4().hex}")
         except (RuntimeError, TimeoutError):
             outcome = "unknown"
         turn.receipt = outcome if outcome in ("accepted", "rejected") else "unknown"
-        return {"status": turn.receipt, "name": self._name(active.destination)}
+        return {"status": turn.receipt, "name": self._name(pending)}
 
     @staticmethod
     def _labels(place: Destination) -> set[str]:
@@ -367,16 +355,6 @@ class Dialogue:
             unicodedata.normalize("NFKC", label).casefold().strip()
             for label in (place.id, place.name, english_name, *place.aliases) if label.strip()
         }
-
-    def _can_confirm(self, text: str, place: Destination) -> bool:
-        normalized = unicodedata.normalize("NFKC", text).casefold()
-        if "¤" in normalized or "?" in normalized:
-            return False
-        labels = "|".join(re.escape(label) for label in sorted(self._labels(place), key=len, reverse=True))
-        spoken = re.sub(rf"(?<![a-z0-9])(?:{labels})(?![a-z0-9])", "¤", normalized)
-        words = " ".join(re.sub(r"[、,。.!?]+", " ", spoken).split())
-        compact = words.replace(" ", "")
-        return bool(JAPANESE_YES.fullmatch(compact) or CHINESE_YES.fullmatch(compact) or ENGLISH_YES.fullmatch(words))
 
     def _receipt(self, turn: Turn) -> tuple[str, State]:
         if turn.receipt == "accepted":

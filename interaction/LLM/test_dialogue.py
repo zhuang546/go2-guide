@@ -33,19 +33,21 @@ def propose(destination_id):
 
 
 def confirm(messages):
-    active = context(messages)["active_confirmation"]
-    return request_tools(call("confirm_destination", proposal_id=active["proposal_id"]))
+    pending = context(messages)["pending_destination"]
+    return request_tools(call("confirm_destination", destination_id=pending["destination_id"]))
 
 
 class ScriptedClient:
     def __init__(self, *responses):
         self.responses = deque(responses)
         self.messages = []
+        self.tools = []
         self.speech_inputs = []
         self.speech_languages = []
 
     async def chat(self, messages, tools):
         self.messages.append(messages)
+        self.tools.append(tools)
         reply = self.responses.popleft()
         return reply(messages) if callable(reply) else reply
 
@@ -80,7 +82,6 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
             request_tools(call("list_destinations")),
             answer("地点Aと地点Bから選べます。"),
             propose("ビーの地点"),
-            answer("二つ目ですね。地点Bへご案内してもよろしいですか？"),
             confirm,
         )
         session = DemoSession(DESTINATIONS, client)
@@ -136,11 +137,11 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
         tool_result = next(item for item in prior_messages if item["role"] == "tool")
         self.assertEqual(tool_result["tool_call_id"], "call_list_destinations")
         self.assertEqual([item["id"] for item in json.loads(tool_result["content"])["destinations"]], ["A", "B"])
-        self.assertIsNone(context(client.messages[4])["active_confirmation"])
-        self.assertEqual(context(client.messages[5])["active_confirmation"]["destination_id"], "B")
+        self.assertIsNone(context(client.messages[3])["pending_destination"])
+        self.assertEqual(context(client.messages[4])["pending_destination"], {"destination_id": "B", "name": "地点B"})
 
     async def test_failed_guidance_playback_ends_the_demo_without_an_arrival_announcement(self):
-        client = ScriptedClient(propose("A"), answer("わかりました。"), confirm)
+        client = ScriptedClient(propose("A"), confirm)
         session = DemoSession(DESTINATIONS, client)
         await session.start()
         await self.play(session, (await self.wait_for_speech(session))[0])
@@ -172,7 +173,7 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
                     clock.now = 35
                 return await super().transcribe(recording, audio_format)
 
-        client = SlowTranscription(propose("B"), answer("わかりました。"), delayed_confirmation)
+        client = SlowTranscription(propose("B"), delayed_confirmation)
         session = DemoSession(DESTINATIONS, client)
         with (
             patch("interaction.LLM.browser.time", clock),
@@ -195,8 +196,43 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
             _spoken_text("地点 Ａ、Ｂ地点、Bです。LABとB12、地点Cもあります。", "ja"),
             "エーの地点、ビーの地点、ビーです。LABとB12、地点Cもあります。",
         )
-        self.assertEqual(_spoken_text("地点A和地点B。", "zh"), "地点艾和地点比。")
+        self.assertEqual(_spoken_text("我是Go2。地点A和地点B。", "zh"), "我是Go2。地点A和地点B。")
         self.assertEqual(_spoken_text("Location A and location B.", "en"), "Location A and location B.")
+
+    async def test_reset_drops_the_conversation_at_any_point(self):
+        client = ScriptedClient(propose("B"), propose("A"), confirm)
+        session = DemoSession(DESTINATIONS, client)
+        await session.reset()
+        self.assertEqual(await session.get_events(), [{"type": "reset"}])
+
+        await session.start()
+        await self.play(session, (await self.wait_for_speech(session))[0])
+        await session.turn("Bに行きたい".encode(), "audio/webm")
+        question, _ = await self.wait_for_speech(session)
+        # Go2 is in the middle of asking about B.
+        await session.reset()
+        self.assertEqual(await session.get_events(), [{"type": "reset"}])
+        self.assertEqual(await session.get_events(), [{"type": "state", "state": "idle"}])
+        with self.assertRaises(RequestError):
+            await session.played(question["id"], True)
+        with self.assertRaises(RequestError):
+            await session.turn("はい".encode(), "audio/webm")
+
+        await session.start()
+        await self.play(session, (await self.wait_for_speech(session))[0])
+        await session.turn("Aに行きたい".encode(), "audio/webm")
+        await self.play(session, (await self.wait_for_speech(session))[0])
+        self.assertIsNone(context(client.messages[1])["pending_destination"])
+        with patch("interaction.LLM.browser.GUIDANCE_CUES", [(0, text) for _, text in GUIDANCE_CUES]):
+            await session.turn("はい".encode(), "audio/webm")
+            receipt, events = await self.wait_for_speech(session)
+            self.assertEqual([event["destination"]["id"] for event in events if event["type"] == "destination"], ["A"])
+            await session.played(receipt["id"], True)
+            await self.wait_for_speech(session)
+            # The guidance demo is playing.
+            await session.reset()
+        self.assertEqual(await session.get_events(), [{"type": "reset"}])
+        self.assertEqual(await session.get_events(), [{"type": "state", "state": "idle"}])
 
     async def test_go2_recording_and_confirmation_wait_for_robot_playback(self):
         class Go2Audio:
@@ -213,7 +249,7 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
                 await self.playback_finished.wait()
                 self.playback_finished.clear()
 
-        client = ScriptedClient(propose("B"), answer("わかりました。"), confirm)
+        client = ScriptedClient(propose("B"), confirm)
         audio = Go2Audio()
         session = DemoSession(DESTINATIONS, client, go2_audio=audio)
         await session.start()
@@ -254,7 +290,7 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.dialogue.state, State.COMPLETE)
 
     async def test_speech_and_guidance_follow_the_latest_language(self):
-        client = ScriptedClient(answer("你好，我是Go2。"), propose("Location B"), answer("Location B."), confirm)
+        client = ScriptedClient(answer("你好，我是Go2。"), propose("Location B"), confirm)
         session = DemoSession(DESTINATIONS, client)
         await session.start()
         await self.play(session, (await self.wait_for_speech(session))[0])
@@ -280,11 +316,14 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
                 await session.played(cue["id"], True)
             await asyncio.wait_for(session.operation, 1)
         self.assertEqual(client.speech_languages[-6:], ["en"] * 6)
-        self.assertEqual([context(messages)["response_language"] for messages in client.messages], ["zh", "en", "en", "en"])
+        self.assertEqual([context(messages)["response_language"] for messages in client.messages], ["zh", "en", "en"])
+
+
+IGNORE = request_tools(call("ignore_utterance"))
 
 
 class DialogueTests(unittest.IsolatedAsyncioTestCase):
-    def dialogue(self, client, speak=None):
+    def dialogue(self, client, speak=None, **options):
         spoken, submitted = [], []
 
         async def record(text):
@@ -294,7 +333,48 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
             submitted.append(destination.id)
             return "accepted"
 
-        return Dialogue(DESTINATIONS, client.chat, speak or record, submit), spoken, submitted
+        return Dialogue(DESTINATIONS, client.chat, speak or record, submit, **options), spoken, submitted
+
+    async def test_talk_not_meant_for_the_robot_is_left_unanswered_and_the_question_still_stands(self):
+        client = ScriptedClient(propose("B"), IGNORE, IGNORE, confirm)
+        dialogue, spoken, submitted = self.dialogue(client, open_microphone=True)
+        self.assertTrue(await dialogue.on_text("Bに行きたい"))
+        for chatter in ("昨天的报告交了吗？", "ご視聴ありがとうございました。"):
+            self.assertFalse(await dialogue.on_text(chatter))
+            self.assertEqual(dialogue.state, State.CONFIRM)
+            self.assertEqual(dialogue.language, "ja")
+        self.assertEqual(spoken, ["地点Bへご案内してもよろしいですか？"])
+        self.assertTrue(await dialogue.on_text("はい、お願いします"))
+        self.assertEqual(submitted, ["B"])
+        # The model was told the microphone is open, and the ignored talk left no trace in the history.
+        self.assertEqual(context(client.messages[-1])["microphone"], "always_on")
+        self.assertEqual([tool["function"]["name"] for tool in client.tools[-1]][-1], "ignore_utterance")
+        self.assertNotIn("报告", str(client.messages[-1]))
+
+    async def test_ignored_talk_does_not_stretch_the_confirmation_window(self):
+        clock = SimpleNamespace(now=0)
+        clock.monotonic = lambda: clock.now
+        client = ScriptedClient(propose("B"), IGNORE, confirm, confirm)
+        dialogue, spoken, submitted = self.dialogue(client, open_microphone=True)
+        with patch("interaction.LLM.dialogue.time", clock):
+            await dialogue.on_text("Bに行きたい")
+            clock.now = 20
+            await dialogue.on_text("お昼どうする？")
+            clock.now = 31
+            await dialogue.on_text("はい")
+            self.assertEqual(submitted, [])
+            self.assertEqual(spoken[-1], "地点Bへご案内してもよろしいですか？")
+            await dialogue.on_text("はい")
+        self.assertEqual(submitted, ["B"])
+
+    async def test_every_utterance_is_answered_when_the_user_presses_a_button_to_talk(self):
+        client = ScriptedClient(IGNORE, answer("もう一度お話しいただけますか？"))
+        dialogue, spoken, _ = self.dialogue(client)
+        self.assertTrue(await dialogue.on_text("ん。"))
+        self.assertEqual(context(client.messages[0])["microphone"], "push_to_talk")
+        self.assertNotIn("ignore_utterance", [tool["function"]["name"] for tool in client.tools[0]])
+        self.assertEqual(json.loads(client.messages[1][-1]["content"])["status"], "error")
+        self.assertEqual(spoken, ["もう一度お話しいただけますか？"])
 
     async def test_unknown_destination_uses_model_reply(self):
         client = ScriptedClient(propose("C"), answer("地点Cは案内先に入っていません。"))
@@ -305,8 +385,35 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spoken, ["地点Cは案内先に入っていません。"])
         self.assertEqual(submitted, [])
 
+    async def test_proposal_is_followed_by_the_fixed_question_without_another_model_call(self):
+        for request, question in (
+            ("Bに行きたい", "地点Bへご案内してもよろしいですか？"),
+            ("我想去地点B。", "请确认，要我带你去地点B吗？"),
+            ("I want to go to Location B.", "May I guide you to Location B?"),
+        ):
+            with self.subTest(request=request):
+                client = ScriptedClient(propose("B"))
+                dialogue, spoken, submitted = self.dialogue(client)
+                await dialogue.on_text(request)
+                self.assertEqual(spoken, [question])
+                self.assertEqual(len(client.messages), 1)
+                self.assertEqual(dialogue.state, State.CONFIRM)
+                self.assertEqual(submitted, [])
+
+    async def test_the_model_judges_agreement_in_any_wording(self):
+        # The conversation that used to lose the destination: a filler, a language switch and a repeated yes.
+        for reply in ("嗯,好的。", "是的。是的。", "うん、そこでお願い", "Sure, go ahead."):
+            with self.subTest(reply=reply):
+                client = ScriptedClient(propose("B"), confirm)
+                dialogue, spoken, submitted = self.dialogue(client)
+                await dialogue.on_text("Bに行きたいです。")
+                await dialogue.on_text(reply)
+                self.assertEqual(submitted, ["B"])
+                self.assertEqual(dialogue.state, State.COMPLETE)
+                self.assertEqual(context(client.messages[1])["pending_destination"]["destination_id"], "B")
+
     async def test_correction_opens_a_new_confirmation(self):
-        client = ScriptedClient(propose("A"), answer("わかりました。"), propose("B"), answer("Bですね。"), confirm)
+        client = ScriptedClient(propose("A"), propose("B"), confirm)
         dialogue, spoken, submitted = self.dialogue(client)
         await dialogue.on_text("Aに行きたい")
         await dialogue.on_text("はい、でもBにして")
@@ -314,61 +421,74 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("地点Bへご案内", spoken[-1])
         await dialogue.on_text("ええ、そこまでお願いします。")
         self.assertEqual(submitted, ["B"])
-        old_id = context(client.messages[2])["active_confirmation"]["proposal_id"]
-        new_id = context(client.messages[4])["active_confirmation"]["proposal_id"]
-        self.assertNotEqual(old_id, new_id)
+        pending = [context(messages)["pending_destination"] for messages in client.messages]
+        self.assertEqual([place and place["destination_id"] for place in pending], [None, "A", "B"])
 
-    async def test_bad_evidence_never_dispatches(self):
-        for text in (
-            "今はちょっと",
-            "ご視聴ありがとうございました。",
-            "はい、でも待って",
-            "ありがとうございました。はい、でも待って",
-            "はい、地点Bへお願いします",
-            "はい、地点Cへお願いします",
-            "好的，不过先不要走。",
-            "好的，先换成地点B。",
-            "Yes, but please wait.",
-            "Yes?",
-            "天気はどう？",
-        ):
-            with self.subTest(text=text):
-                client = ScriptedClient(propose("A"), answer("わかりました。"), confirm, answer("案内を開始しました。"))
-                dialogue, spoken, submitted = self.dialogue(client)
-                await dialogue.on_text("Aに行きたい")
-                await dialogue.on_text(text)
-                result = json.loads(client.messages[-1][-1]["content"])
-                self.assertEqual(result["reason"], "explicit_confirmation_required")
-                self.assertEqual(submitted, [])
-                self.assertEqual(dialogue.state, State.CHOOSE)
-                self.assertNotIn("開始しました", spoken[-1])
-
-    async def test_chinese_confirmation_produces_one_handoff(self):
-        client = ScriptedClient(propose("B"), answer("我现在带你去地点B。"), confirm)
+    async def test_agreement_must_name_the_pending_destination(self):
+        wrong = request_tools(call("confirm_destination", destination_id="B"))
+        client = ScriptedClient(propose("A"), wrong, answer("地点Aでよろしいですか？"))
         dialogue, spoken, submitted = self.dialogue(client)
-        await dialogue.on_text("我想去地点B。")
-        self.assertEqual(spoken[-1], "请确认，要我带你去地点B吗？")
+        await dialogue.on_text("Aに行きたい")
+        await dialogue.on_text("はい、Bで")
+        result = json.loads(client.messages[-1][-1]["content"])
+        self.assertEqual(result, {"status": "error", "reason": "not_the_pending_destination", "pending": "地点A"})
         self.assertEqual(submitted, [])
-        await dialogue.on_text("好的,拜托了。")
-        self.assertTrue(context(client.messages[-1])["active_confirmation"]["has_affirmation"])
-        self.assertEqual(submitted, ["B"])
-        self.assertEqual(dialogue.state, State.COMPLETE)
+        self.assertEqual(dialogue.state, State.CHOOSE)
 
-    async def test_destination_questions_get_the_catalog_when_model_misunderstands(self):
-        client = ScriptedClient(answer("もう一度、どこへ行きたいですか？"), propose("B"), answer("承知しました。"))
+    async def test_agreement_without_a_pending_destination_or_in_the_proposing_turn_never_dispatches(self):
+        first = request_tools(call("confirm_destination", destination_id="A"))
+        both = request_tools(call("propose_destination", destination_id="A"), call("confirm_destination", destination_id="A"))
+        client = ScriptedClient(first, answer("どこへ行きましょうか？"), both, answer("地点Aですね。"), propose("A"), first)
         dialogue, spoken, submitted = self.dialogue(client)
-        for text in ("行ける場所を教えてください。", "行ける時点を教えてください。"):
-            await dialogue.on_text(text)
-            self.assertIn("地点A、地点B", spoken[-1])
-            self.assertEqual(dialogue.state, State.CHOOSE)
+        await dialogue.on_text("はい")
+        self.assertEqual(json.loads(client.messages[1][-1]["content"])["reason"], "no_pending_destination")
+        await dialogue.on_text("Aに行きたい。はい。")
+        results = [json.loads(message["content"]) for message in client.messages[3][-2:]]
+        self.assertEqual([result["reason"] for result in results], ["one_destination_action_per_utterance"] * 2)
+        # A proposal and an agreement in one reply are two utterances' worth of work.
+        self.assertEqual(submitted, [])
+        await dialogue.on_text("Aに行きたい")
+        self.assertEqual(dialogue.state, State.CONFIRM)
+        self.assertEqual(submitted, [])
+        await dialogue.on_text("はい")
+        self.assertEqual(submitted, ["A"])
+
+    async def test_side_talk_closes_the_window_and_the_question_is_asked_again(self):
+        client = ScriptedClient(propose("B"), answer("はい、お待ちします。"), confirm, confirm)
+        dialogue, spoken, submitted = self.dialogue(client)
+        await dialogue.on_text("Bに行きたい")
+        await dialogue.on_text("ちょっと待って")
+        self.assertEqual(spoken[-1], "はい、お待ちします。")
+        self.assertEqual(dialogue.state, State.CHOOSE)
+        await dialogue.on_text("はい、お願いします")
+        self.assertEqual(spoken[-1], "地点Bへご案内してもよろしいですか？")
+        self.assertEqual(dialogue.state, State.CONFIRM)
+        self.assertEqual(submitted, [])
+        await dialogue.on_text("はい")
+        self.assertEqual(submitted, ["B"])
+
+    async def test_refusal_clears_the_destination(self):
+        cancel = request_tools(call("cancel_destination"))
+        late = request_tools(call("confirm_destination", destination_id="A"))
+        client = ScriptedClient(propose("A"), cancel, late, answer("どこへ行きますか？"))
+        dialogue, spoken, submitted = self.dialogue(client)
+        await dialogue.on_text("Aに行きたい")
+        await dialogue.on_text("はい、結構です。案内は要りません。")
+        self.assertEqual(spoken[-1], "行き先の確認を取り消しました。")
+        self.assertEqual(len(client.messages), 2)
+        self.assertEqual(dialogue.state, State.CHOOSE)
+        await dialogue.on_text("はい")
+        self.assertIsNone(context(client.messages[2])["pending_destination"])
+        self.assertEqual(json.loads(client.messages[3][-1]["content"])["reason"], "no_pending_destination")
+        self.assertEqual(spoken[-1], "どこへ行きますか？")
         self.assertEqual(submitted, [])
 
     async def test_textual_tool_call_is_retried_without_playback_or_execution(self):
         leak = '<tool_code>print(default_api.propose_destination(destination_id="B"))</tool_code><assistant>地点Bですね。'
-        client = ScriptedClient(answer(leak), propose("B"), answer("わかりました。"))
+        client = ScriptedClient(answer(leak), propose("B"))
         dialogue, spoken, submitted = self.dialogue(client)
         await dialogue.on_text("では、地点Bへお願いします。")
-        self.assertEqual(len(client.messages), 3)
+        self.assertEqual(len(client.messages), 2)
         self.assertIn("内部形式", client.messages[1][0]["content"])
         self.assertFalse(any(leak in str(messages) for messages in client.messages))
         self.assertEqual(len(spoken), 1)
@@ -376,95 +496,53 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("<tool_code>", spoken[0])
         self.assertEqual(submitted, [])
 
-    async def test_only_native_tool_calls_can_authorize_a_handoff(self):
+    async def test_a_failed_model_turn_repeats_the_question_instead_of_losing_the_destination(self):
         def textual_confirmation(messages):
-            proposal_id = context(messages)["active_confirmation"]["proposal_id"]
-            return answer(f'<tool_code>print(default_api.confirm_destination(proposal_id="{proposal_id}"))</tool_code>')
+            return answer('<tool_code>print(default_api.confirm_destination(destination_id="B"))</tool_code>')
 
-        client = ScriptedClient(propose("B"), answer("わかりました。"), *[textual_confirmation] * MAX_MODEL_CALLS)
-        dialogue, spoken, submitted = self.dialogue(client)
-        await dialogue.on_text("Bへ行きたい")
-        await dialogue.on_text("好的，拜托了。")
-        self.assertEqual(submitted, [])
-        self.assertEqual(dialogue.state, State.CONFIRM)
-        self.assertIn("请确认，要我带你去地点B吗？", spoken[-1])
-        self.assertNotIn("tool_code", spoken[-1])
+        def unreachable(messages):
+            raise RuntimeError("OpenRouter chat/completions timed out or was unreachable.")
 
-    async def test_chat_only_reply_during_confirmation_reopens_the_window(self):
-        client = ScriptedClient(
-            propose("B"), answer("わかりました。"),
-            answer("すみません、もう一度教えていただけますか？"),
-            answer("もう一度お願いします。"),
-            confirm,
-        )
-        dialogue, spoken, submitted = self.dialogue(client)
-        await dialogue.on_text("Bに行きたい")
-        for text in (
-            "ありがとうございました。はい、よろしくお願いします",
-            "ご視聴ありがとうございました。はい、よろしくお願いします。",
-        ):
-            await dialogue.on_text(text)
-            self.assertEqual(dialogue.state, State.CONFIRM)
-            self.assertIn("地点Bへご案内", spoken[-1])
-            self.assertEqual(submitted, [])
-        await dialogue.on_text("はい")
-        self.assertEqual(submitted, ["B"])
-        confirmations = [context(messages)["active_confirmation"] for messages in client.messages[-3:]]
-        self.assertTrue(all(data["has_affirmation"] for data in confirmations))
-        self.assertEqual(len({data["proposal_id"] for data in confirmations}), 3)
+        for failure in ([textual_confirmation] * MAX_MODEL_CALLS, [unreachable]):
+            with self.subTest(failure=failure[0].__name__):
+                client = ScriptedClient(propose("B"), *failure, confirm)
+                dialogue, spoken, submitted = self.dialogue(client)
+                await dialogue.on_text("Bへ行きたい")
+                await dialogue.on_text("好的，拜托了。")
+                self.assertEqual(submitted, [])
+                self.assertEqual(dialogue.state, State.CONFIRM)
+                self.assertEqual(spoken[-1], "请确认，要我带你去地点B吗？")
+                await dialogue.on_text("好的。")
+                self.assertEqual(submitted, ["B"])
 
-    async def test_requires_confirmed_playback_and_a_fresh_window(self):
+    async def test_agreement_counts_only_after_the_question_was_heard_in_time(self):
         for reason in ("playback failed", "expired"):
             with self.subTest(reason=reason):
-                now = SimpleNamespace(monotonic=lambda: 0)
+                clock = SimpleNamespace(now=0)
+                clock.monotonic = lambda: clock.now
+                heard = []
 
                 async def speak(text):
-                    if reason == "playback failed":
+                    if reason == "playback failed" and not heard:
+                        heard.append(text)
                         raise RuntimeError("speaker failure")
 
-                def stale_confirmation(messages):
-                    self.assertIsNone(context(messages)["active_confirmation"])
-                    return request_tools(call("confirm_destination", proposal_id="stale"))
-
-                client = ScriptedClient(propose("A"), answer("わかりました。"), stale_confirmation, answer("もう一度教えてください。"))
+                client = ScriptedClient(propose("A"), confirm, confirm)
                 dialogue, _, submitted = self.dialogue(client, speak)
-                with patch("interaction.LLM.dialogue.time", now):
+                with patch("interaction.LLM.dialogue.time", clock):
                     await dialogue.on_text("Aに行きたい")
-                    now.monotonic = lambda: 31
+                    clock.now = 31 if reason == "expired" else 1
                     await dialogue.on_text("はい")
-                self.assertEqual(submitted, [])
-                result = json.loads(client.messages[-1][-1]["content"])
-                self.assertEqual(result["reason"], "no_matching_active_confirmation")
-
-    async def test_expired_window_repeats_the_same_destination_and_waits_for_fresh_yes(self):
-        clock = SimpleNamespace(now=0)
-        clock.monotonic = lambda: clock.now
-        client = ScriptedClient(
-            propose("B"), answer("わかりました。地点Bですね。"),
-            request_tools(call("confirm_destination", proposal_id="expired")), answer("もう一度教えてください。"),
-            confirm,
-        )
-        dialogue, spoken, submitted = self.dialogue(client)
-        with patch("interaction.LLM.dialogue.time", clock):
-            await dialogue.on_text("我想去地点B。")
-            clock.now = 31
-            await dialogue.on_text("はい、お願いします。")
-            self.assertIsNone(context(client.messages[2])["active_confirmation"])
-            self.assertEqual(spoken[-1], "地点Bへご案内してもよろしいですか？")
-            self.assertEqual(dialogue.state, State.CONFIRM)
-            self.assertEqual(submitted, [])
-            clock.now = 32
-            await dialogue.on_text("はい")
-        self.assertEqual(submitted, ["B"])
+                    self.assertEqual(submitted, [])
+                    self.assertEqual(dialogue.state, State.CONFIRM)
+                    await dialogue.on_text("はい")
+                self.assertEqual(submitted, ["A"])
+                self.assertEqual(len(client.messages), 3)
 
     async def test_expired_candidate_can_still_be_canceled(self):
         clock = SimpleNamespace(now=0)
         clock.monotonic = lambda: clock.now
-        client = ScriptedClient(
-            propose("B"), answer("わかりました。"),
-            request_tools(call("cancel_destination")), answer("取り消しました。"),
-            answer("どちらへ行きたいですか？"),
-        )
+        client = ScriptedClient(propose("B"), request_tools(call("cancel_destination")), answer("どちらへ行きたいですか？"))
         dialogue, spoken, submitted = self.dialogue(client)
         with patch("interaction.LLM.dialogue.time", clock):
             await dialogue.on_text("Bに行きたい")
@@ -479,7 +557,7 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         def conflicting(messages):
             return request_tools(*confirm(messages)["tool_calls"], call("cancel_destination"))
 
-        client = ScriptedClient(propose("A"), answer("わかりました。"), conflicting, answer("もう一度確認します。"))
+        client = ScriptedClient(propose("A"), conflicting, answer("もう一度確認します。"))
         dialogue, _, submitted = self.dialogue(client)
         await dialogue.on_text("Aに行きたい")
         await dialogue.on_text("はい、お願いします")
@@ -487,39 +565,15 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([result["reason"] for result in results], ["one_destination_action_per_utterance"] * 2)
         self.assertEqual(submitted, [])
 
-    async def test_explicit_refusals_clear_the_target_even_if_model_requests_confirmation(self):
-        for text in (
-            "はい、結構です。案内は要りません。",
-            "好的，不过不需要带路。",
-            "Yes, thanks, I don't need guidance.",
-        ):
-            with self.subTest(text=text):
-                client = ScriptedClient(
-                    propose("A"), answer("わかりました。"), confirm, answer("案内を開始しました。"), answer("どこへ行きますか？"),
-                )
-                dialogue, spoken, submitted = self.dialogue(client)
-                await dialogue.on_text("Aに行きたい")
-                await dialogue.on_text(text)
-                self.assertFalse(context(client.messages[2])["active_confirmation"]["has_affirmation"])
-                self.assertEqual(dialogue.state, State.CHOOSE)
-                self.assertNotIn("開始しました", spoken[-1])
-                await dialogue.on_text("はい")
-                self.assertEqual(dialogue.state, State.CHOOSE)
-                self.assertEqual(submitted, [])
-
-    async def test_model_navigation_instructions_are_not_played_during_proposal(self):
-        for request, bad_reply, question in (
-            ("Bに行きたい", "案内を開始します。", "地点Bへご案内してもよろしいですか？"),
-            ("我想去地点B。", "请直走十米。", "请确认，要我带你去地点B吗？"),
-            ("I want to go to Location B.", "Walk straight for ten meters.", "May I guide you to Location B?"),
-        ):
-            with self.subTest(request=request):
-                client = ScriptedClient(propose("B"), answer(bad_reply))
-                dialogue, spoken, submitted = self.dialogue(client)
-                await dialogue.on_text(request)
-                self.assertEqual(spoken, [question])
-                self.assertEqual(dialogue.state, State.CONFIRM)
-                self.assertEqual(submitted, [])
+    async def test_only_one_handoff_follows_a_confirmation(self):
+        twice = lambda messages: request_tools(*confirm(messages)["tool_calls"])
+        client = ScriptedClient(propose("B"), twice)
+        dialogue, _, submitted = self.dialogue(client)
+        await dialogue.on_text("Bに行きたい")
+        await dialogue.on_text("はい")
+        await dialogue.on_text("はい")
+        self.assertEqual(submitted, ["B"])
+        self.assertEqual(len(client.messages), 2)
 
     async def test_tool_loop_is_bounded(self):
         client = ScriptedClient(*(request_tools(call("list_destinations")) for _ in range(MAX_MODEL_CALLS)))

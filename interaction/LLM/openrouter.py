@@ -10,6 +10,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 API_URL = "https://openrouter.ai/api/v1"
+TTS_MODEL_ZH = "bytedance-seed/seed-tts-3-0"
+TTS_VOICE_ZH = "multi_female_cancan_v3_uranus_bigtts"
 ENV_FILE = Path(__file__).with_name(".env")
 
 
@@ -24,40 +26,47 @@ class OpenRouterHTTPError(RuntimeError):
         self.status = status
 
 
+def env_settings():
+    """Return a lookup that reads the environment first, then the local `.env`."""
+    config = {}
+    if ENV_FILE.is_file():
+        for line in ENV_FILE.read_text(encoding="utf-8-sig").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                name, _, value = line.partition("=")
+                config[name.strip()] = value.strip().strip("\"'")
+    return lambda name, default="": os.environ.get(name) or config.get(name) or default
+
+
 class OpenRouterClient:
-    def __init__(self, key, model, stt_model, tts_model, voice, *, stt_language="", voice_zh="zf_xiaobei", voice_en="af_heart"):
+    def __init__(
+        self, key, model, stt_model, tts_model, voice, *,
+        stt_language="", voice_zh=TTS_VOICE_ZH, voice_en="af_heart", tts_model_zh=TTS_MODEL_ZH,
+    ):
         self.key = key
         self.model = model
         self.stt_model = stt_model
         self.stt_language = stt_language
-        self.tts_model = tts_model
+        # Kokoro speaks Chinese slowly and drops Latin letters such as the "A" in 「地点A」.
+        self.tts_models = {"ja": tts_model, "zh": tts_model_zh, "en": tts_model}
         self.voices = {"ja": voice, "zh": voice_zh, "en": voice_en}
 
     @classmethod
     def from_env(cls):
-        config = {}
-        if ENV_FILE.is_file():
-            for line in ENV_FILE.read_text(encoding="utf-8-sig").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    name, _, value = line.partition("=")
-                    config[name.strip()] = value.strip().strip("\"'")
-
-        def setting(name, default=""):
-            return os.environ.get(name) or config.get(name) or default
-
+        setting = env_settings()
         key = setting("OPENROUTER_API_KEY")
         if not key or not key.isascii() or any(char.isspace() for char in key):
             raise RuntimeError(f"Set OPENROUTER_API_KEY in {ENV_FILE}.")
         return cls(
             key,
-            setting("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite"),
+            setting("OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash"),
             setting("OPENROUTER_STT_MODEL", "openai/gpt-4o-mini-transcribe"),
             setting("OPENROUTER_TTS_MODEL", "hexgrad/kokoro-82m"),
             setting("TTS_VOICE_JA", "jf_alpha"),
             stt_language=setting("OPENROUTER_STT_LANGUAGE"),
-            voice_zh=setting("TTS_VOICE_ZH", "zf_xiaobei"),
+            voice_zh=setting("TTS_VOICE_ZH", TTS_VOICE_ZH),
             voice_en=setting("TTS_VOICE_EN", "af_heart"),
+            tts_model_zh=setting("OPENROUTER_TTS_MODEL_ZH", TTS_MODEL_ZH),
         )
 
     def _post(self, path, payload, *, timeout):
@@ -133,7 +142,7 @@ class OpenRouterClient:
         audio, content_type = await asyncio.to_thread(
             self._post,
             "audio/speech",
-            {"model": self.tts_model, "voice": self.voices[language], "input": text, "response_format": "mp3"},
+            {"model": self.tts_models[language], "voice": self.voices[language], "input": text, "response_format": "mp3"},
             timeout=25,
         )
         if not audio or content_type not in {"audio/mpeg", "audio/mp3", "application/octet-stream"}:
