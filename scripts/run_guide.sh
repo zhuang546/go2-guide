@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Go2案内ロボットの統合起動を1コマンドで行う。
-#   bash scripts/run_guide.sh D10 F03
-#   bash scripts/run_guide.sh D10 F03 --plan-only       # 経路計算だけ（機体は動かない）
+#   bash scripts/run_guide.sh D10                       # D10で待機し、行き先は音声対話で決める（全体の流れのデモ）
+#   bash scripts/run_guide.sh D10 --plan-only           # 同じ流れで経路計算だけ（機体は動かない）
+#   bash scripts/run_guide.sh D10 F03                   # 対話なしでD10からF03へ
 #   bash scripts/run_guide.sh --help
 # 環境の読み込み（scripts/env_go2.sh）→ 未ビルド・ソース更新時だけビルド → ros2 run go2_guide guide "$@"。
 # 初めての場合は先に bash scripts/setup_once.sh を実行する。
@@ -78,14 +79,18 @@ fi
 
 if (( auto_voice )) && [[ "$voice" != "none" ]] \
         && ! (cd "$GO2_GUIDE_REPO" && python -B -m integration.guide_voice check >/dev/null 2>&1); then
-    voice_env="$GO2_GUIDE_REPO/interaction/go2_voice/.env"
-    if [[ -f "$voice_env" ]] && grep -Eq "^[[:space:]]*OPENROUTER_API_KEY=[^[:space:]]+" "$voice_env" \
-            && command -v ffmpeg >/dev/null 2>&1; then
+    # OpenRouterのキーは、環境変数・interaction/go2_voice/.env・interaction/LLM/.env のどれにあってもよい。
+    has_key=0
+    [[ -n "${OPENROUTER_API_KEY:-}" ]] && has_key=1
+    for key_env in "$GO2_GUIDE_REPO/interaction/go2_voice/.env" "$GO2_GUIDE_REPO/interaction/LLM/.env"; do
+        [[ -f "$key_env" ]] && grep -Eq "^[[:space:]]*OPENROUTER_API_KEY=[^[:space:]]+" "$key_env" && has_key=1
+    done
+    if (( has_key )) && command -v ffmpeg >/dev/null 2>&1; then
         echo "[go2] 案内音声が無い、または文言が変わっています。OpenRouter TTSで作成します（初回のみ）。"
         (cd "$GO2_GUIDE_REPO" && python -B -m integration.guide_voice prepare) \
             || echo "[go2] 案内音声を作成できませんでした（キー・ネットワークを確認）。" >&2
     else
-        echo "[go2] 案内音声を自動作成できません: interaction/go2_voice/.env の OPENROUTER_API_KEY と ffmpeg が必要です。" >&2
+        echo "[go2] 案内音声を自動作成できません: OPENROUTER_API_KEY（interaction/LLM/.env か interaction/go2_voice/.env）と ffmpeg が必要です。" >&2
     fi
 fi
 

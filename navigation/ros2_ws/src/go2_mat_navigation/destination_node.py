@@ -146,8 +146,15 @@ def create_node_class():
             return pose
 
         def on_request(self, msg):
+            # 断る場合は、断った指示のIDをrejected_request_idに入れる（request_idは進行中・前回の指示のまま）。
+            # 音声対話（integration/guide_session.py）が、自分の指示への返事かどうかを見分けるのに使う。
+            try:
+                asked = parse_request(msg.data)[1]
+            except Exception:
+                asked = ''
             if self.phase != 'idle':
-                self.publish_status('rejected_busy', reason='移動・計画・取消処理中です。新しい指示は予約しません')
+                self.publish_status('rejected_busy', reason='移動・計画・取消処理中です。新しい指示は予約しません',
+                                    rejected_request_id=asked)
                 return
             try:
                 destination, request_id = parse_request(msg.data)
@@ -178,7 +185,7 @@ def create_node_class():
             except Exception as exc:
                 if self.phase == 'planning':
                     self.phase = 'idle'
-                self.publish_status('rejected', reason=str(exc))
+                self.publish_status('rejected', reason=str(exc), rejected_request_id=asked)
 
         def accepted(self, future, token, expected):
             try:

@@ -45,6 +45,9 @@ def main():
             self.active = self.moving = False
             self.pub = self.create_publisher(Request, '/api/sport/request', 10) if args.live else None
             self.lease = SportLease(self, Request, Response) if args.sport_lease else None
+            self.lease_failed_at = None
+            self.lease_logged = 0
+            self.last_reason = None
             self.status_pub = self.create_publisher(String, '/go2_nav/bridge_status', 10)
             self.create_subscription(Twist, args.cmd_topic, self.on_cmd, 1)
             self.create_subscription(SportModeState, args.state_topic, self.on_state, qos_profile_sensor_data)
@@ -186,9 +189,33 @@ def main():
             self.get_logger().info(f'nav2 x={self.command[0]:.3f} z={self.command[5]:.3f} → GO2 {sent}'
                                    f' scale={self.current_scale():.2f}{actual} {why}'.rstrip())
 
-        def tick(self):
-            if self.lease is not None and self.readiness(check_lease=False) is None:
+        def keep_lease(self):
+            """リースを更新する。待機中（goalなし）に失効したら取り直す。走行中の失効は止めたままにする。"""
+            inputs = self.readiness(check_lease=False)
+            if inputs != self.last_reason:
+                # 入力が途切れる間はリースを更新できず、長引くと失効する。原因を追えるよう変化を記録する。
+                self.get_logger().info('入力: ' + (inputs or '正常'))
+                self.last_reason = inputs
+            now = time.monotonic()
+            if self.lease.failure is None:
+                self.lease_failed_at = None
+            elif self.lease_failed_at is None:
+                self.lease_failed_at = now
+                self.get_logger().warning(f'{self.lease.failure}（goal実行中={self.active}）')
+            elif not self.active and not self.moving and now - self.lease_failed_at >= 1.:
+                self.get_logger().info('待機中のため、Sportリースを取り直します。')
+                self.lease.restart()
+                self.lease_failed_at = None
+            if inputs is None:
                 self.lease.tick()
+            if self.lease.lease_id != self.lease_logged:
+                self.lease_logged = self.lease.lease_id
+                if self.lease.lease_id:
+                    self.get_logger().info(f'Sportリースを取得しました（期限 {self.lease.term:.2f} s）。')
+
+        def tick(self):
+            if self.lease is not None:
+                self.keep_lease()
             allowed = allowed_velocity(time.monotonic(), self.command, self.cmd_time, self.state_time, self.scan_time,
                                        self.active_time, self.active)
             cmd = walk_floor(scaled_velocity(allowed, self.holding(), self.current_scale()))

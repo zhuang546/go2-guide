@@ -8,7 +8,7 @@ from array import array
 from collections import deque
 from unittest.mock import patch
 
-from interaction.LLM.browser import DemoSession, RequestError
+from interaction.LLM.browser import DemoSession, RequestError, page
 from interaction.LLM.demo import DESTINATIONS
 from interaction.LLM.dialogue import State
 from interaction.LLM.test_dialogue import IGNORE, ScriptedClient, confirm, propose
@@ -38,6 +38,56 @@ def duration(recording):
 UTTERANCE = tone(0.6) + silence(1.0)
 
 
+class FakeHotword:
+    """Stands in for the openWakeWord model: answers True for audio that holds a marked sample."""
+    prompt, heard = "Hey Jarvis", "Hey Jarvis（0.90）"
+
+    def __init__(self):
+        self.resets = 0
+
+    def says(self, text):
+        return text.casefold() == "hey jarvis"
+
+    def reset(self):
+        self.resets += 1
+
+    def feed(self, pcm):
+        return b"\x39\x30" in pcm  # the sample 12345
+
+
+class HotwordTests(unittest.IsolatedAsyncioTestCase):
+    def test_the_model_spots_the_call_and_nothing_heard_asleep_is_transcribed(self):
+        listener = WakeListener(hotword=FakeHotword())
+        self.assertEqual(listener.prompt, "Hey Jarvis")
+        # Loud speech that is not the call would become a wake candidate without the model.
+        for offset in range(0, len(UTTERANCE), 3200):
+            self.assertIsNone(listener.feed(UTTERANCE[offset:offset + 3200], "wake"))
+        marked = silence(0.5) + (12345).to_bytes(2, "little") * 160
+        self.assertEqual(listener.feed(marked, "wake").kind, "call")
+        self.assertEqual(listener.hotword.resets, 1)
+        # Awake, the stream is cut into utterances as before.
+        heard = None
+        for offset in range(0, len(UTTERANCE), 3200):
+            heard = heard or listener.feed(UTTERANCE[offset:offset + 3200], "turn")
+        self.assertEqual(heard.kind, "turn")
+        self.assertIsNone(listener.feed(silence(0.1), "wake"))
+        self.assertEqual(listener.hotword.resets, 2)
+
+    async def test_a_spotted_call_opens_the_dialogue_without_transcription(self):
+        client = HandsFreeClient(())
+        session = DemoSession(DESTINATIONS, client, listener=WakeListener(hotword=FakeHotword()))
+        reply = await session.hear(silence(0.5) + (12345).to_bytes(2, "little") * 160)
+        self.assertTrue(reply["busy"])
+        events = []
+        for _ in range(20):
+            await asyncio.sleep(0)
+            events.extend(await session.get_events())
+        self.assertIn({"type": "wake", "text": "Hey Jarvis（0.90）"}, events)
+        self.assertEqual([event["type"] for event in events if event["type"] == "speech"], ["speech"])
+        self.assertEqual(client.formats, [])
+        self.assertTrue(session.listener.calls("hey jarvis") and session.listener.calls("ロボット"))
+
+
 class WakeWordTests(unittest.TestCase):
     def test_a_call_at_the_start_of_the_utterance_wakes(self):
         wake_word = WakeWord()
@@ -46,6 +96,7 @@ class WakeWordTests(unittest.TestCase):
             "Hello, Robot.", "Hey Robot", "你好,机器人", "Hey, GoTo.", "Hello, GoTu.",
             "ねえ、Go2", "ねぇ、ゴーツー。", "Go2！", "Ｇｏ２", "GO 2", "すみません、GO2聞こえますか?",
             "すみませんごうつう聞こえますか。", "Hello, go two.", "你好，Go2。", "ねえ、Go2、地点Bに行きたいです",
+            "ロボット", "ロボット。", "ロボットさん", "Robot.", "Robotto", "Hey, roboto.", "机器人",
         ):
             with self.subTest(transcript):
                 self.assertTrue(wake_word.matches(transcript))
@@ -53,8 +104,8 @@ class WakeWordTests(unittest.TestCase):
     def test_other_speech_does_not_wake(self):
         wake_word = WakeWord()
         for transcript in (
-            "", "ねえ", "こんにちは", "ハロー", "ロボット", "ロボットが動きました。", "今日はGo2の調子がいいね",
-            "Go to location B.", "Go 20 meters.", "Hello, robots are fun.", "I like the Go2 robot.",
+            "", "ねえ", "こんにちは", "ハロー", "ロボットが動きました。", "ロボットです。", "ロボット工学", "今日はGo2の調子がいいね",
+            "Go to", "Go to location B.", "Go 20 meters.", "Hello, robots are fun.", "Robots.", "I like the Go2 robot.",
             "机器人,你好", "ご視聴ありがとうございました。",
         ):
             with self.subTest(transcript):
@@ -69,7 +120,8 @@ class WakeWordTests(unittest.TestCase):
         self.assertFalse(wake_word.matches("ハロー、ロボット"))
         self.assertFalse(wake_word.matches("ねえ、Go2"))
         self.assertFalse(wake_word.matches("Hachiko"))
-        self.assertEqual(WakeWord.from_setting("").prompt, "ハロー、ロボット")
+        self.assertFalse(wake_word.matches("ロボット"))
+        self.assertEqual(WakeWord.from_setting("").prompt, "ロボット")
         with self.assertRaises(ValueError):
             WakeWord.from_setting("！？")
 
@@ -320,6 +372,59 @@ class HandsFreeDemoTests(unittest.IsolatedAsyncioTestCase):
     async def test_microphone_stream_needs_the_wake_word_mode(self):
         with self.assertRaises(RequestError):
             await DemoSession(DESTINATIONS, ScriptedClient()).hear(UTTERANCE)
+
+    async def test_typed_text_stands_in_for_speech(self):
+        session = DemoSession(DESTINATIONS, HandsFreeClient((), propose("B"), confirm), listener=WakeListener())
+        # Asleep, typed text is checked for the wake word like anything else Go2 hears.
+        await session.type("Bに行きたい")
+        self.assertIn({"type": "heard", "text": "Bに行きたい"}, await self.settle(session))
+        self.assertIsNone(session.dialogue)
+        with self.assertRaises(RequestError):
+            await session.type("   ")
+
+        await session.type("ハロー、ロボット")
+        with self.assertRaises(RequestError):
+            await session.type("Bに行きたい")  # Go2 is still greeting
+        greeting, events = await self.say(session, b"")
+        self.assertIn({"type": "wake", "text": "ハロー、ロボット"}, events)
+        await self.play(session, greeting)
+
+        await session.type("Bに行きたい")
+        proposal, events = await self.say(session, b"")
+        self.assertEqual(events[:2], [
+            {"type": "state", "state": "processing"}, {"type": "transcript", "text": "Bに行きたい"},
+        ])
+        await self.play(session, proposal)
+        with patch("interaction.LLM.browser.GUIDANCE_CUES", ()):
+            await session.type("はい")
+            receipt, events = await self.say(session, b"")
+            self.assertEqual([event["destination"]["id"] for event in events if event["type"] == "destination"], ["B"])
+            await self.play(session, receipt)
+        self.assertEqual(session.dialogue.state, State.COMPLETE)
+        self.assertEqual(session.client.formats, [])  # nothing was sent for transcription
+
+    async def test_speaker_alone_keeps_the_pc_microphone(self):
+        class Speaker:
+            played = 0
+
+            async def play(self, audio):
+                self.played += 1
+
+        speaker = Speaker()
+        session = DemoSession(
+            DESTINATIONS, HandsFreeClient(("ハロー、ロボット",)), listener=WakeListener(), speaker=speaker,
+        )
+        greeting, _ = await self.say(session)
+        self.assertNotIn("id", greeting)  # nothing for the page to play
+        await self.settle(session)
+        self.assertEqual((speaker.played, session.dialogue.state), (1, State.CHOOSE))
+
+    def test_page_settings_are_written_into_the_page(self):
+        html = page(wake='ハロー、"ロボット"', speaker="go2", navigation="plan").decode()
+        self.assertIn('data-wake="ハロー、&quot;ロボット&quot;" data-speaker="go2" data-navigation="plan"', html)
+        self.assertIn('data-audio="pc" data-wake="" data-speaker="" data-navigation=""', page().decode())
+        with self.assertRaises(ValueError):
+            page(color="red")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import json
 import re
 import signal
 import time
+import traceback
 import unicodedata
 from base64 import b64encode
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -16,7 +17,7 @@ from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Lock, Thread
 from uuid import uuid4
 
 from .dialogue import Dialogue, State
@@ -85,20 +86,31 @@ def _spoken_text(text, language):
 
 
 class RequestError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, closed=None):
+        """`closed` tells a page that it is no longer the one in use: "replaced" or "restarted"."""
         super().__init__(message)
         self.status = status
+        self.closed = closed
+
+    def payload(self):
+        return {"error": str(self), **({"closed": self.closed} if self.closed else {})}
 
 
 class DemoSession:
     """Keep one dialogue and one in-progress browser operation on the event loop."""
 
-    def __init__(self, destinations, client, *, go2_audio=None, listener=None):
+    def __init__(self, destinations, client, *, go2_audio=None, listener=None, speaker=None, languages=None):
+        """`go2_audio` records and plays on the Go2. `speaker` only plays there, so the PC microphone stays in use.
+
+        `languages` limits the languages Go2 answers in. Without it Go2 follows the user among all of them.
+        """
         self.destinations = destinations
         self.client = client
         self.go2_audio = go2_audio
         self.listener = listener
-        self.play_audio = self._play_on_go2 if go2_audio is not None else self._play_in_browser
+        self.speaker = speaker or go2_audio
+        self.languages = languages
+        self.play_audio = self._play_on_speaker if self.speaker is not None else self._play_in_browser
         self.dialogue = None
         self.operation = None
         self.record_stop = None
@@ -133,9 +145,16 @@ class DemoSession:
         if self._busy() or (self.dialogue and self.dialogue.state != State.COMPLETE):
             raise RequestError(HTTPStatus.CONFLICT, "対話はすでに始まっています。")
         self.guidance_state = None
-        self.dialogue = Dialogue(self.destinations, self.client.chat, self._speak, self._submit)
+        self.dialogue = self._new_dialogue()
         self.operation = asyncio.create_task(self._run(self.dialogue.prompt()))
         return {"ok": True}
+
+    def _new_dialogue(self, *, open_microphone=False):
+        options = {"languages": self.languages} if self.languages else {}
+        return Dialogue(
+            self.destinations, self.client.chat, self._speak, self._submit,
+            open_microphone=open_microphone, **options,
+        )
 
     async def reset(self):
         """Drop the conversation at any point and wait for a new one."""
@@ -180,19 +199,38 @@ class DemoSession:
             self.record_stop.set()
         return {"ok": True}
 
+    async def type(self, text):
+        """Take a typed utterance in place of a spoken one, to try the dialogue without a microphone."""
+        text = text.strip()
+        if not text:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "テキストが空です。")
+        if self.listener is not None and self._asleep() and not self._busy():
+            self._emit("state", state="checking")
+            work = self._wake(text)
+        else:
+            self._require_turn()
+            self._emit("state", state=State.PROCESSING.value)
+            work = self._turn(text, time.monotonic())
+        self.operation = asyncio.create_task(self._run(work))
+        return {"ok": True}
+
+    def _listening_for(self):
+        """What the open microphone is for: "wake", "turn", or None while Go2 speaks or works."""
+        if self._busy():
+            return None
+        if self._asleep():
+            return "wake"
+        return "turn" if self.dialogue.state in {State.CHOOSE, State.CONFIRM} else None
+
     async def hear(self, pcm):
         """Take the next piece of the open microphone stream and act on a finished utterance."""
         if self.listener is None:
             raise RequestError(HTTPStatus.CONFLICT, "ウェイクワードは無効です。")
-        mode = None
-        if not self._busy():
-            if self._asleep():
-                mode = "wake"
-            elif self.dialogue.state in {State.CHOOSE, State.CONFIRM}:
-                mode = "turn"
-        heard = self.listener.feed(pcm, mode)
+        heard = self.listener.feed(pcm, self._listening_for())
         if heard is not None:
-            if heard.kind == "wake":
+            if heard.kind == "call":
+                work = self._awake(self.listener.hotword.heard)
+            elif heard.kind == "wake":
                 work = self._check_wake(heard.audio)
             elif heard.kind == "turn":
                 work = self._hear_turn(heard.audio, time.monotonic())
@@ -218,14 +256,21 @@ class DemoSession:
 
     async def _check_wake(self, recording):
         self._emit("state", state="checking")
-        transcript = await self.client.transcribe(recording, "wav")
-        if not self.listener.wake_word.matches(transcript):
+        await self._wake(await self.client.transcribe(recording, "wav"))
+
+    async def _wake(self, transcript):
+        """Start a dialogue when `transcript` calls the robot."""
+        if not self.listener.calls(transcript):
             if transcript.strip():
                 self._emit("heard", text=transcript)
             return
+        await self._awake(transcript)
+
+    async def _awake(self, call):
+        """Open a dialogue. `call` is what woke the robot, to show on the page."""
         self.guidance_state = None
-        self.dialogue = Dialogue(self.destinations, self.client.chat, self._speak, self._submit, open_microphone=True)
-        self._emit("wake", text=transcript)
+        self.dialogue = self._new_dialogue(open_microphone=True)
+        self._emit("wake", text=call)
         await self.dialogue.prompt()
 
     async def _hear_turn(self, recording, received_at):
@@ -245,6 +290,10 @@ class DemoSession:
         if not transcript.strip():
             self._emit("error", text=MESSAGES[self.dialogue.language]["unheard"])
             return False
+        return await self._turn(transcript, received_at)
+
+    async def _turn(self, transcript, received_at):
+        """Run one turn from its text. Return False when nothing in it was meant for Go2."""
         self._emit("transcript", text=transcript)
         if not await self.dialogue.on_text(transcript, received_at=received_at):
             self._emit("ignored")
@@ -258,6 +307,10 @@ class DemoSession:
             await work
         except RuntimeError as error:
             self._emit("error", text=str(error))
+        except Exception as error:
+            # Anything else is a fault in the demo. Say so, so that it does not pass for silence.
+            traceback.print_exc()
+            self._emit("error", text=f"内部エラーが起きました（{type(error).__name__}）。")
         finally:
             self._emit("state", state=self._state())
             self._emit("ready")
@@ -299,15 +352,15 @@ class DemoSession:
         self._emit("state", state=self._state())
         await self.play_audio(text, audio)
 
-    async def _play_on_go2(self, text, audio):
+    async def _play_on_speaker(self, text, audio):
         self._emit("speech", text=text)
-        await self.go2_audio.play(audio)
+        await self.speaker.play(audio)
 
-    async def _play_in_browser(self, text, audio):
+    async def _play_in_browser(self, text, audio, media_type="audio/mpeg"):
         playback_id = uuid4().hex
         acknowledgment = asyncio.get_running_loop().create_future()
         self.playback = playback_id, acknowledgment
-        self._emit("speech", id=playback_id, text=text, audio=b64encode(audio).decode("ascii"))
+        self._emit("speech", id=playback_id, text=text, audio=b64encode(audio).decode("ascii"), mime=media_type)
         try:
             ok = await asyncio.wait_for(acknowledgment, PLAYBACK_TIMEOUT)
         except asyncio.TimeoutError:
@@ -323,6 +376,10 @@ class DemoSession:
 
 
 def _make_handler(session, loop, page):
+    # Each page served gets the next number. Only the newest page that has made a request may talk to
+    # the session: two pages would split its events between them and mix their microphone streams.
+    server_id, pages, pages_lock = uuid4().hex[:12], {"served": 0, "in_use": 0}, Lock()
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(10)
@@ -358,6 +415,25 @@ def _make_handler(session, loop, page):
             ):
                 raise RequestError(HTTPStatus.FORBIDDEN, "このページからの要求は許可されていません。")
 
+        def _new_page(self):
+            with pages_lock:
+                pages["served"] += 1
+                number = pages["served"]
+            return page.replace(b'data-page=""', f'data-page="{server_id}-{number}"'.encode("ascii"), 1)
+
+        def _check_page(self):
+            server, _, number = (self.headers.get("X-Page") or "").partition("-")
+            if server != server_id or not number.isascii() or not number.isdigit():
+                raise RequestError(
+                    HTTPStatus.CONFLICT, "デモサーバーが起動し直されました。画面を再読み込みしてください。", closed="restarted",
+                )
+            with pages_lock:
+                if int(number) < pages["in_use"]:
+                    raise RequestError(
+                        HTTPStatus.CONFLICT, "別の画面が開かれたため、この画面は使えません。", closed="replaced",
+                    )
+                pages["in_use"] = int(number)
+
         def _call(self, coroutine):
             future = asyncio.run_coroutine_threadsafe(coroutine, loop)
             try:
@@ -392,21 +468,32 @@ def _make_handler(session, loop, page):
                 raise RequestError(HTTPStatus.BAD_REQUEST, "再生結果が無効です。") from None
             return self._call(session.played(data["id"], data["ok"]))
 
+        def _typed_text(self):
+            try:
+                text = json.loads(self._body(4096))["text"]
+                if not isinstance(text, str):
+                    raise ValueError
+            except (ValueError, TypeError, KeyError):
+                raise RequestError(HTTPStatus.BAD_REQUEST, "テキストが無効です。") from None
+            return self._call(session.type(text))
+
         def do_GET(self):
             try:
                 self._check_origin()
                 if self.path == "/":
-                    self._send(HTTPStatus.OK, "text/html; charset=utf-8", page)
+                    self._send(HTTPStatus.OK, "text/html; charset=utf-8", self._new_page())
                 elif self.path == "/events":
+                    self._check_page()
                     self._json(HTTPStatus.OK, self._call(session.get_events()))
                 else:
                     raise RequestError(HTTPStatus.NOT_FOUND, "ページが見つかりません。")
             except RequestError as error:
-                self._json(error.status, {"error": str(error)})
+                self._json(error.status, error.payload())
 
         def do_POST(self):
             try:
                 self._check_origin(require_origin=True)
+                self._check_page()
                 if self.path == "/start":
                     self._body(1024)
                     response = self._call(session.start())
@@ -429,38 +516,57 @@ def _make_handler(session, loop, page):
                     response = self._call(session.turn(recording, self.headers.get_content_type()))
                 elif self.path == "/played":
                     response = self._acknowledge_playback()
+                elif self.path == "/text":
+                    response = self._typed_text()
                 else:
                     raise RequestError(HTTPStatus.NOT_FOUND, "ページが見つかりません。")
                 self._json(HTTPStatus.OK, response)
             except RequestError as error:
-                self._json(error.status, {"error": str(error)})
+                self._json(error.status, error.payload())
 
     return Handler
 
 
+def page(**settings):
+    """Return the demo page with `settings` written into the data attributes of its <main> element."""
+    html = Path(__file__).with_name("demo.html").read_text(encoding="utf-8")
+    for name, value in settings.items():
+        html, found = re.subn(
+            rf'(<main\b[^>]*\bdata-{name}=")[^"]*"', lambda match: f'{match[1]}{escape(value)}"', html, count=1,
+        )
+        if not found:
+            raise ValueError(f"demo.html has no data-{name} setting.")
+    return html.encode("utf-8")
+
+
+async def host(port, session, page):
+    """Serve `session` and its page on the loopback interface until cancelled."""
+    handler = _make_handler(session, asyncio.get_running_loop(), page)
+    with ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
+        listener = Thread(target=server.serve_forever, daemon=True)
+        listener.start()
+        print(f"Go2 voice demo: http://127.0.0.1:{server.server_port}", flush=True)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            server.shutdown()
+            listener.join()
+            if session.operation is not None and not session.operation.done():
+                session.operation.cancel()
+                await asyncio.gather(session.operation, return_exceptions=True)
+
+
 async def _serve(port, destinations, client, audio_context=None, wake_word=None):
-    page = Path(__file__).with_name("demo.html").read_bytes()
     async with (audio_context if audio_context is not None else nullcontext()) as go2_audio:
         wake_listener = None
+        settings = {}
         if go2_audio is not None:
-            page = page.replace(b'data-audio="pc"', b'data-audio="go2"', 1)
+            settings["audio"] = "go2"
         elif wake_word is not None:
             wake_listener = WakeListener(wake_word)
-            page = page.replace(b'data-wake=""', f'data-wake="{escape(wake_word.prompt)}"'.encode(), 1)
+            settings["wake"] = wake_word.prompt
         session = DemoSession(destinations, client, go2_audio=go2_audio, listener=wake_listener)
-        handler = _make_handler(session, asyncio.get_running_loop(), page)
-        with ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
-            listener = Thread(target=server.serve_forever, daemon=True)
-            listener.start()
-            print(f"Go2 voice demo: http://127.0.0.1:{server.server_port}", flush=True)
-            try:
-                await asyncio.Event().wait()
-            finally:
-                server.shutdown()
-                listener.join()
-                if session.operation is not None and not session.operation.done():
-                    session.operation.cancel()
-                    await asyncio.gather(session.operation, return_exceptions=True)
+        await host(port, session, page(**settings))
 
 
 def serve(port, destinations, client, *, audio_context=None, wake_word=None):

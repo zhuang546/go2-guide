@@ -1,0 +1,11 @@
+{
+  "languages": ["ja"],
+  "places": [
+    {
+      "id": "toilet",
+      "name": "トイレ",
+      "aliases": ["お手洗い", "手洗い", "化粧室", "便所", "洗手间", "厕所", "restroom", "bathroom", "toilet"],
+      "mat": "J23"
+    }
+  ]
+}

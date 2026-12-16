@@ -120,6 +120,24 @@ class IntegratedCommandTest(unittest.TestCase):
         self.assertEqual((args.voice, args.rviz, args.sport_lease), ('go2', True, True))
         self.assertFalse(hasattr(args, 'max_speed'))  # 速度はCLIで指定しない
 
+    def test_dialogue_waits_without_goal_and_needs_voice(self):
+        standby = ['--initial-mat', 'D10', '--initial-yaw-deg', '0', '--initial-position-verified',
+                   '--with-perception', '--network-interface', 'eth0']
+
+        def run_main(extra):
+            with contextlib.redirect_stderr(io.StringIO()), patch('navigate.run_ros', return_value=0) as run:
+                try:
+                    code = mat_navigate.main(standby + extra)
+                except SystemExit as exc:
+                    return exc.code, None
+                return code, run.call_args.args if run.called else None
+
+        code, called = run_main(['--voice', 'go2', '--dialogue', '--dialogue-port', '9000'])
+        self.assertEqual(code, 0)
+        self.assertEqual((called[0].dialogue, called[0].dialogue_port, called[3]), (True, 9000, None))  # 目的地なしで待機
+        self.assertEqual(run_main(['--dialogue'])[0], 2)                                  # 音声なし
+        self.assertEqual(run_main(['--voice', 'go2', '--dialogue', '--goal', 'F03'])[0], 2)  # 目的地は対話で決める
+
     def test_perception_launch_uses_mat_inputs(self):
         args = navigate.parser().parse_args(['--live', '--with-perception', '--network-interface', 'eth0', '--rviz'])
         command = navigate.perception_command(args, setup_mat=True)
