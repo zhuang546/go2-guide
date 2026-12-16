@@ -574,9 +574,11 @@ def make_hotword(setting):
     try:
         from interaction.LLM.hotword import Hotword
         return Hotword(names, threshold=float(setting("WAKE_THRESHOLD") or 0.5))
-    except ImportError:
-        print("openWakeWordが入っていないため、呼びかけは音声認識の文字で判定します"
-              "（導入: bash scripts/setup_once.sh）。", flush=True)
+    except ValueError:
+        raise  # WAKE_MODELの書き間違い
+    except Exception as exc:  # 未導入（ImportError）、モデルをダウンロードできない・読めない
+        print(f"openWakeWordを使えないため、呼びかけは音声認識の文字で判定します（{type(exc).__name__}: {exc}）。"
+              "未導入なら bash scripts/setup_once.sh、モデルの入手にはインターネット接続が必要です。", flush=True)
         return None
 
 

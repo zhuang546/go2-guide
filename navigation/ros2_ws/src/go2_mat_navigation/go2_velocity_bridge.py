@@ -212,6 +212,8 @@ def main():
                 self.lease_logged = self.lease.lease_id
                 if self.lease.lease_id:
                     self.get_logger().info(f'Sportリースを取得しました（期限 {self.lease.term:.2f} s）。')
+                    # 走行中に失効すると停止指令を送れないまま「停止済み」になる。取り直したら必ず一度止める。
+                    self.stop(force=True)
 
         def tick(self):
             if self.lease is not None:
