@@ -75,6 +75,23 @@ def final_heading(points, min_segment=.1):
     return None
 
 
+def nearest_returns(ranges, angle_min, increment, range_min, range_max, front_deg=35.):
+    """LaserScanで最も近い点を(距離[m], 向き[度])で返す：(全周, 正面±front_deg)。該当がなければNone（診断ログ用）。
+
+    機体自身・ケーブル・床などの点がNav2のcostmapに入っていないかを、走行ログから確かめるために使う。
+    """
+    around = front = None
+    for index, value in enumerate(ranges):
+        if not (math.isfinite(value) and range_min <= value <= range_max):
+            continue
+        bearing = math.degrees((angle_min + index * increment + math.pi) % (2 * math.pi) - math.pi)
+        if around is None or value < around[0]:
+            around = (value, bearing)
+        if abs(bearing) <= front_deg and (front is None or value < front[0]):
+            front = (value, bearing)
+    return around, front
+
+
 def measured_motion(older, newer):
     """2つの(時刻[s], x, y, yaw)から実測の移動速さ[m/s]と旋回速度[rad/s]を求める（診断ログ用）。
 

@@ -10,10 +10,14 @@ import tempfile
 from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S, MIN_TURN_RAD_S
 
 YAW_GOAL_TOLERANCE = 3.14  # 向きは見ない（±πで常に満たす）
+# これより遠いLiDARの点はcostmapに入れない。遠い点ほど床の誤検出や経路に関係しない物が増え、
+# 遠回りや「経路なし」の原因になる（2026-12-16実機：空の地図で直線7.2 mの行き先に11.2 mの経路が出て、
+# その後「経路なし」が続いた）。0.6 m/sで約6秒先まで見えれば、避ける経路の計算には足りる。
+OBSTACLE_RANGE_M = 4.0
 
 
 def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=False,
-              max_linear=MAX_LINEAR_MPS, progress_timeout=15.0):
+              max_linear=MAX_LINEAR_MPS, progress_timeout=15.0, live_obstacles=True):
     # Keep installed BT plugin lists and Humble-specific defaults instead of guessing them.
     amcl = params['amcl']['ros__parameters']
     amcl.update(use_sim_time=False, base_frame_id='base_link', odom_frame_id='odom', global_frame_id='map',
@@ -54,9 +58,13 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
         costmap['obstacle_layer'] = dict(plugin='nav2_costmap_2d::ObstacleLayer', enabled=True,
             observation_sources='scan', scan=dict(topic=scan_topic, data_type='LaserScan',
                 max_obstacle_height=2.0, observation_persistence=.3,
-                marking=True, clearing=True, obstacle_max_range=8.0, raytrace_max_range=10.0,
+                marking=True, clearing=True, obstacle_max_range=OBSTACLE_RANGE_M,
+                raytrace_max_range=OBSTACLE_RANGE_M + 1.0,
                 obstacle_min_range=.1, raytrace_min_range=.1, inf_is_valid=True))
-        costmap['plugins'] = (['static_layer'] if key == 'global_costmap' or blank_map else []) + ['obstacle_layer', 'inflation_layer']
+        # live_obstacles=False（GO2_NAV_LIVE_OBSTACLES=0）ではLiDARの障害物をcostmapに入れない。
+        # Nav2は地図どおりに進み、障害物は避けない（人の前で止まる動作は障害物担当が別に行う）。
+        costmap['plugins'] = ((['static_layer'] if key == 'global_costmap' or blank_map else [])
+                              + (['obstacle_layer'] if live_obstacles else []) + ['inflation_layer'])
         if blank_map:
             costmap['static_layer'] = dict(plugin='nav2_costmap_2d::StaticLayer', map_topic='/map',
                 map_subscribe_transient_local=True, subscribe_to_updates=False)
@@ -101,7 +109,8 @@ def main():
     blank_map = config.get('localization_mode') == 'initial_pose_odometry'
     params = configure(yaml.safe_load(installed.read_text()), args.scan_topic, args.odom_topic,
                        float(config['robot_radius_plus_margin']), float(config['map']['resolution']), blank_map=blank_map,
-                       progress_timeout=args.progress_timeout)
+                       progress_timeout=args.progress_timeout,
+                       live_obstacles=os.environ.get('GO2_NAV_LIVE_OBSTACLES', '1') != '0')
     params['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml'] = str(root / 'config' / ('navigate_mat.xml' if blank_map else 'navigate.xml'))
     if args.print_only:
         print(yaml.safe_dump(params, allow_unicode=True))

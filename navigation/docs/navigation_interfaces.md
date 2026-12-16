@@ -46,7 +46,7 @@ def on_event(message: String):
 | `RIGHT` | 右折 | 経路の先が正面から30度より右 |
 | `ARRIVING` | まもなく到着 | 残りの経路が0.5m以下 |
 | `NO_PATH` | 経路なし | 経路を受信していない |
-| `PATH_STALE` | 経路更新停止 | 古い経路を破棄した |
+| `PATH_STALE` | 経路更新停止 | 古い経路を破棄した（`path_timeout`が正のときだけ。案内の設定は0で、走行中は経路を使い続ける） |
 | `NAVIGATION_STALE` | Nav2通信停止 | Actionの状態/feedbackが古い |
 | `TF_UNAVAILABLE` | 姿勢不明 | TFが未取得または古い |
 

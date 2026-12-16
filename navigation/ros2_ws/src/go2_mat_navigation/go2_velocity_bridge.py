@@ -7,7 +7,7 @@ import math
 import signal
 import time
 
-from motion_guard import allowed_velocity, measured_motion, scaled_velocity, walk_floor
+from motion_guard import allowed_velocity, measured_motion, nearest_returns, scaled_velocity, walk_floor
 from sport_lease import SportLease
 
 
@@ -40,6 +40,7 @@ def main():
             self.command = (0.,) * 6
             self.last_trace = -math.inf
             self.robot_state = None
+            self.last_scan = None   # 診断用：直近のLaserScan（近い点をログに出す）
             self.poses = collections.deque(maxlen=40)   # 診断用：直近約2秒の(時刻, x, y, yaw)
             self.cmd_time = self.state_time = self.scan_time = self.active_time = -math.inf
             self.active = self.moving = False
@@ -84,6 +85,7 @@ def main():
             usable = (bool(msg.ranges) and -.5 <= age <= .75 and 0 <= msg.range_min < msg.range_max
                       and any((math.isfinite(v) and msg.range_min <= v <= msg.range_max) or v == math.inf for v in msg.ranges))
             self.scan_time = time.monotonic() if usable else -math.inf
+            self.last_scan = msg if usable else None
 
         def on_hold(self, msg):
             self.hold, self.hold_time = bool(msg.data), time.monotonic()
@@ -107,7 +109,11 @@ def main():
             return self.speed_scale
 
         def on_active(self, msg):
+            was_active = self.active
             self.active, self.active_time = bool(msg.data), time.monotonic()
+            if self.active and not was_active:
+                # 出発前（静止中）に近くに点があれば、機体自身・ケーブル・床の点の疑いがある。
+                self.get_logger().info('走行開始' + (self.near_points() or ' | スキャンなし'))
             if not self.active:
                 self.cmd_time = -math.inf
                 self.stop()
@@ -184,17 +190,33 @@ def main():
                 moved = (f'実測 移動={motion[0]:.3f}m/s 旋回={motion[1]:+.3f}rad/s' if motion is not None
                          else '実測 なし')
                 actual = f' | {moved} mode(生値)={mode} gait(生値)={gait} 状態の経過={now - self.state_time:.2f}s'
+                # 位置・向きはGO2のオドメトリ座標（地図の座標ではない）。走った軌跡の形を後から追うために残す。
+                pose = self.poses[-1] if self.poses else None
+                if pose is not None:
+                    actual += f' | 位置=({pose[1]:.2f},{pose[2]:.2f}) 向き={math.degrees(pose[3]):+.0f}度'
             else:
                 actual = ' | GO2報告なし'
+            # Nav2のcostmapに入るスキャンで最も近い点。機体自身・ケーブル・床の点が入っていないかを確かめる。
+            actual += self.near_points()
             self.get_logger().info(f'nav2 x={self.command[0]:.3f} z={self.command[5]:.3f} → GO2 {sent}'
                                    f' scale={self.current_scale():.2f}{actual} {why}'.rstrip())
+
+        def near_points(self):
+            """スキャンで最も近い点（全周・正面）をログ用の文字列にする。スキャンがなければ空文字。"""
+            scan = self.last_scan
+            if scan is None:
+                return ''
+            texts = ['なし' if hit is None else f'{hit[0]:.2f}m({hit[1]:+.0f}度)'
+                     for hit in nearest_returns(scan.ranges, scan.angle_min, scan.angle_increment,
+                                                scan.range_min, scan.range_max)]
+            return f' | 近い点 全周={texts[0]} 正面={texts[1]}'
 
         def keep_lease(self):
             """リースを更新する。待機中（goalなし）に失効したら取り直す。走行中の失効は止めたままにする。"""
             inputs = self.readiness(check_lease=False)
             if inputs != self.last_reason:
                 # 入力が途切れる間はリースを更新できず、長引くと失効する。原因を追えるよう変化を記録する。
-                self.get_logger().info('入力: ' + (inputs or '正常'))
+                self.get_logger().info('入力: ' + (inputs or '正常' + self.near_points()))
                 self.last_reason = inputs
             now = time.monotonic()
             if self.lease.failure is None:

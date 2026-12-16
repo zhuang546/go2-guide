@@ -207,7 +207,10 @@ class TurnGuide(Node):
             direction = "NAVIGATION_STALE"
         elif nav == "EXECUTING" and self._path:
             age = now - Time.from_msg(self._path.header.stamp).nanoseconds / 1e9
-            if now - self._path_time > self._path_timeout or not 0 <= age <= self._path_timeout:
+            # path_timeoutが0以下なら、走行中は最後に受け取った経路を使い続ける
+            # （経路が塞がれたときだけ計算し直すNav2の設定では、経路は何秒も更新されない）。
+            if self._path_timeout > 0 and (now - self._path_time > self._path_timeout
+                                           or not 0 <= age <= self._path_timeout):
                 self._clear_path()
                 direction = "PATH_STALE"
             else:
