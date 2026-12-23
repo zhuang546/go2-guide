@@ -24,7 +24,8 @@ ROS 2 Humble은 Ubuntu 22.04용만 있어서 24.04 머신에는 직접 설치할
 | 1 | `bash scripts/classroom/1_install_docker.sh` → **로그아웃·로그인** | 처음 1번 | 필요 |
 | 2 | `bash scripts/classroom/2_setup_nic.sh` | 처음 1번 (LAN 어댑터를 바꾸면 다시) | 필요 |
 | 3 | `docker load -i <외장 SSD>/go2-guide-humble-amd64.tar.gz` (미리 빌드한 이미지)<br>또는 `bash scripts/classroom/3_build_image.sh` (그 자리에서 빌드) | 처음 1번 (`Dockerfile`이나 `requirements.lock`이 바뀌면 다시) | 불필요 |
-| 4 | `bash scripts/classroom/4_run_guide.sh <출발> <도착> [옵션]` | **시연할 때마다** | 불필요 |
+| 4 | `bash scripts/classroom/4_run_guide.sh <출발> [<도착>] [옵션]` (도착을 생략하면 음성 대화 모드) | **시연할 때마다** | 불필요 |
+| 5 | `bash scripts/classroom/5_add_wakeword.sh` (호출어 「Hey Jarvis」를 쓸 때) | 이미지를 준비(3번)한 뒤 1번 | 불필요 |
 
 모든 명령은 머신에서 연 터미널(컨테이너 밖)의 레포 폴더에서 실행합니다. 컨테이너는 4번과 `shell.sh`가 알아서 띄우고 끝나면 지웁니다.
 
@@ -34,7 +35,7 @@ git clone https://github.com/zhuang546/go2-guide.git && cd go2-guide
 ```
 아래 세 파일을 준비해 둡니다. 모두 Git에 올라가지 않습니다.
 - `interaction/go2_voice/.env`: `UNITREE_ROBOT_IP`, `UNITREE_AES_128_KEY`, `OPENROUTER_API_KEY` 등
-- `interaction/LLM/.env`: 음성 대화 데모를 쓸 때
+- `interaction/LLM/.env`: 음성 대화의 설정(`WAKE_MODEL` 등)을 바꿀 때. `OPENROUTER_API_KEY`는 이 파일과 위 파일 중 한 곳에만 있어도 됩니다
 - `scripts/go2_local.env`: `GO2_NETWORK_INTERFACE=<LAN 어댑터의 NIC 이름>`. 이름은 `ip -br link`로 확인합니다. USB-LAN이면 보통 `enx…`, 내장 LAN이면 `enp…`입니다.
 
 코드를 받은 뒤에는 늘 `git pull`로 최신으로 맞춥니다.
@@ -86,15 +87,31 @@ bash scripts/classroom/3_build_image.sh
 ```
 
 ### 4) 실행 (매번)
+이 머신에는 ROS 2가 없으므로 `scripts/run_guide.sh`를 직접 실행하지 않습니다(`ros2`가 없다는 오류가 납니다). 항상 4번 스크립트로 실행하면, 같은 인자를 컨테이너 안의 `scripts/run_guide.sh`에 넘깁니다.
 ```bash
-bash scripts/classroom/4_run_guide.sh G07 G03 --dry-run     # Go2 없이: 빌드하고 실행할 명령만 표시
-bash scripts/classroom/4_run_guide.sh G07 G03 --plan-only   # Go2 연결 필요: 경로 계산과 RViz만 (기체는 움직이지 않음)
-bash scripts/classroom/4_run_guide.sh G07 G03               # 실제 주행 (리모컨으로 멈출 사람 배치)
+bash scripts/classroom/4_run_guide.sh D10 --dry-run         # Go2 없이: 빌드하고 실행할 명령만 표시
+bash scripts/classroom/4_run_guide.sh D10 --plan-only       # Go2 연결 필요: 음성 대화로 행선지를 정하고 경로 계산과 RViz만 (기체는 움직이지 않음)
+bash scripts/classroom/4_run_guide.sh D10                   # 음성 대화 모드로 실제 주행 (리모컨으로 멈출 사람 배치)
+bash scripts/classroom/4_run_guide.sh D10 J23               # 대화 없이 D10에서 J23으로 바로 주행
 ```
 - **`--plan-only`도 Go2가 연결되어 있어야 합니다.** 기체는 움직이지 않지만, Go2의 LiDAR와 위치 정보로 경로를 계산하고 실행 전에 Go2에 ping을 보냅니다.
 - **Go2 없이 확인할 수 있는 것:**
   - `--dry-run`: 컨테이너가 뜨는지, 패키지가 빌드되는지, 실행 명령이 올바른지 확인합니다. LAN 어댑터가 없어도 됩니다.
+    - 도착을 생략한 `--dry-run`도 OpenRouter 키, 안내 음성 WAV, `interaction/go2_voice/.env`를 먼저 확인합니다. 아직 준비 전이면 `--voice none`을 붙입니다(`D10 --dry-run --voice none`).
   - `shell.sh`에서 테스트 실행(아래 "그 밖에" 참고).
+
+#### 음성 대화 모드 (도착을 생략했을 때)
+출발 매트에서 대기하다가, 음성 대화로 행선지를 정해 안내하고, 도착하면 다시 대기로 돌아갑니다(여러 번 반복 가능).
+1. 터미널에 `音声対話を始めます…「…」で呼びかけます。`가 나오면, **이 머신의 Chrome이나 Edge**에서 `http://127.0.0.1:8765`를 열고 「マイクを有効にする」를 눌러 마이크를 허용합니다. 컨테이너는 호스트 네트워크로 실행되므로 이 주소로 바로 열립니다.
+2. 터미널의 「…」 안에 나온 호출어를 말합니다.
+   - **5번을 했으면** 「Hey Jarvis」나 「Alexa」입니다. 터미널에 `呼びかけの検出: openWakeWord（hey_jarvis、alexa）`가 나옵니다.
+   - **5번을 하지 않았으면** 이미지에 openWakeWord가 없으므로, 음성 인식 결과의 글자로 「ロボット」「ハロー、ロボット」를 판정합니다. 터미널에 `呼びかけの検出: 音声認識`이 나오고, 대기 중에 들린 말도 OpenRouter로 보내 글자로 바꿉니다.
+   - 이때 함께 나오는 「`bash scripts/setup_once.sh`를 실행하라」는 안내는 무시합니다(이 머신에서는 5번으로 설치합니다).
+3. 일본어로 행선지를 말하고(예: 「トイレに行きたいです」), Go2가 되물으면 「はい」로 확정합니다. 행선지 목록은 `integration/guide_places.json`입니다(현재 「トイレ」=J23).
+- **마이크는 이 PC의 마이크입니다(Go2의 마이크가 아님).** 데스크톱이면 USB 마이크나 헤드셋을 연결합니다. 소리는 Go2 스피커로 나옵니다.
+- OpenRouter 키가 꼭 필요합니다(음성 인식, 대화, 응답 음성 생성).
+- 터미널에서도 조작할 수 있습니다: `J23`처럼 매트 번호를 입력하면 바로 주행, `停止`는 정지, `終了`는 종료입니다. 화면의 「案内を中止する」로도 멈춥니다.
+- `--voice none`을 붙이면 음성 대화 없이 터미널 입력만으로 행선지를 받습니다.
 
 옵션은 `scripts/run_guide.sh`와 같습니다(`--help`). 실행하면 다음을 자동으로 합니다.
 1. NIC에 192.168.123.x 주소가 있는지 확인합니다. 없으면 2번을 하라고 안내합니다(`--dry-run`, `--help`일 때는 확인하지 않음).
@@ -113,6 +130,19 @@ bash scripts/classroom/4_run_guide.sh G07 G03               # 실제 주행 (리
   ```
 
 빌드 결과는 `navigation/.docker_colcon/`에 생깁니다. 파일은 내 계정 소유입니다.
+
+### 5) 호출어 openWakeWord 추가 (「Hey Jarvis」를 쓸 때, 처음 1번)
+이미지에는 openWakeWord가 들어 있지 않습니다. 다시 빌드하지 않고, 컨테이너 안에서 설치한 결과를 같은 이름의 이미지(`go2-guide:humble`)로 저장합니다(`docker commit`).
+```bash
+bash scripts/classroom/5_add_wakeword.sh                      # A. 이 머신에서 인터넷으로 받기 (약 100MB, 1~2분)
+bash scripts/classroom/5_add_wakeword.sh --from <폴더>         # B. 미리 받은 폴더에서 설치 (인터넷 불필요)
+```
+- B의 폴더는 인터넷이 되는 PC(맥 등)에서 `bash scripts/classroom/5_add_wakeword.sh --download <폴더>`로 만들어 외장 SSD로 가져옵니다(Docker 불필요, `python3`의 pip와 `curl`만 필요).
+- 설치는 **이미지 안**(`/opt/go2venv`)에 들어갑니다. 그래서 이후에 `git checkout`으로 다른 브랜치로 바꿔도 그대로 쓰입니다.
+- 이미 설치되어 있으면 아무것도 하지 않고 끝납니다. 끝날 때 일반 사용자, 인터넷 없음 조건으로 호출어 모델을 불러 보고 확인합니다.
+- 원래 이미지는 `go2-guide:humble-before-wakeword`로 남깁니다. 되돌리려면 `docker tag go2-guide:humble-before-wakeword go2-guide:humble`을 실행합니다.
+- **`docker load`로 이미지를 다시 불러오면 설치가 사라집니다.** 그때는 이 스크립트를 다시 실행합니다.
+- 설치하는 것: `openwakeword==0.6.0`, `onnxruntime`, `scipy`, `scikit-learn`, `tqdm`과 호출어 모델(「Hey Jarvis」「Alexa」). 이미지에 이미 있는 패키지는 `requirements.lock`의 버전 그대로 둡니다.
 
 ## 그 밖에
 - **컨테이너 안에서 직접 명령을 쓰고 싶을 때:** `bash scripts/classroom/shell.sh`를 실행합니다. ROS 환경이 읽힌 bash가 열립니다. 예:
