@@ -85,21 +85,27 @@ def duration(path: Path) -> float:
 
 
 class LocalSink:
-    """PCのスピーカー（Ubuntuはaplay、macOSはafplay）。"""
+    """PCのスピーカー（macOSはafplay、Ubuntuはaplay。WSLではaplayが音の出口を見つけられないのでffplayに替える）。"""
+
+    PLAYERS = [["afplay"]] if sys.platform == "darwin" else [
+        ["aplay", "-q"], ["ffplay", "-nodisp", "-autoexit", "-loglevel", "error"]]
 
     async def __aenter__(self):
-        self.player = "afplay" if sys.platform == "darwin" else "aplay"
-        if shutil.which(self.player) is None:
-            raise RuntimeError(f"{self.player}が見つかりません")
+        self.players = [command for command in self.PLAYERS if shutil.which(command[0])]
+        if not self.players:
+            raise RuntimeError("、".join(command[0] for command in self.PLAYERS) + "が見つかりません")
         return self
 
     async def __aexit__(self, *exc):
         return False
 
     async def play(self, path: Path) -> None:
-        process = await asyncio.create_subprocess_exec(
-            self.player, str(path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        await process.wait()
+        while True:
+            process = await asyncio.create_subprocess_exec(
+                *self.players[0], str(path), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if await process.wait() == 0 or len(self.players) == 1:
+                return
+            self.players.pop(0)   # このPCでは鳴らせない。以後は次の再生方法を使う
 
 
 class Go2Sink:

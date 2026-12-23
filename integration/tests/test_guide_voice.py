@@ -105,3 +105,22 @@ def test_go2_stream_connect_retries_then_gives_up(monkeypatch):
     monkeypatch.setattr(go2_stream.Go2StreamSink, "_connect", always_fail)
     with pytest.raises(RuntimeError):
         asyncio.run(go2_stream.Go2StreamSink([]).__aenter__())
+
+
+def test_pc_speaker_tries_the_next_player_and_text_remains_without_any(monkeypatch, tmp_path):
+    import asyncio
+
+    from integration import obstacle_voice
+    from integration.guide_voice import NullSink, pc_sink
+
+    log = tmp_path / "played"
+    monkeypatch.setattr(obstacle_voice.LocalSink, "PLAYERS", [["false"], ["touch"]])
+
+    async def play_twice():
+        sink = await pc_sink(RuntimeError("WebRTC"))
+        await sink.play(log)
+        assert log.exists() and sink.players == [["touch"]]   # 鳴らせなかった方法は、次からは試さない
+        await sink.play(log)
+    asyncio.run(play_twice())
+    monkeypatch.setattr(obstacle_voice.LocalSink, "PLAYERS", [["no-such-player"]])
+    assert isinstance(asyncio.run(pc_sink(RuntimeError("WebRTC"))), NullSink)

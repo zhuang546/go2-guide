@@ -183,3 +183,33 @@ def test_smoothed_distance_decides_blocking():
     assert assess(detections, {"person"}, config, person_distance=0.6)[0]
     # 平滑化した距離がなければ止まらない（そのフレームの距離だけでは判定しない）。
     assert not assess(detections, {"person"}, config)[0]
+
+
+def engine_events(policy, states, person=True, step=0.2, start=0.0, detour=None):
+    """走行エンジンの状態を(状態, 秒数)で与え、出た案内イベントを(時刻, 名前)で返す。"""
+    now, out = start, []
+    for state, seconds in states:
+        for _ in range(round(seconds / step)):
+            out += [(round(now, 1), e) for e in policy.update_engine(now, True, state, person, detour)]
+            now += step
+    return out
+
+
+def test_engine_wait_is_announced_once_and_never_holds():
+    policy = ObstaclePolicy(GuardConfig(person_stop=False))
+    events = engine_events(policy, [("drive", 2), ("wait", 5), ("drive", 3)])
+    assert [e for _, e in events] == [MOVING_OBSTACLE, PATH_CLEAR]
+    assert not policy.blocked and policy.speed_scale == 1.0
+
+
+def test_people_beside_the_path_do_not_trigger_announcements_while_driving():
+    policy = ObstaclePolicy(GuardConfig(person_stop=False))
+    assert engine_events(policy, [("drive", 20), ("wait", .6), ("drive", 5)]) == []
+
+
+def test_static_announcement_has_a_cooldown():
+    policy = ObstaclePolicy(GuardConfig(person_stop=False))
+    first = engine_events(policy, [("drive", 2)], person=False, detour=(1.0, 1.0, 1.0))
+    second = engine_events(policy, [("drive", 2)], person=False, start=2.0, detour=(4.0, 1.0, 1.0))
+    later = engine_events(policy, [("drive", 2)], person=False, start=20.0, detour=(4.0, 1.0, 1.0))
+    assert [e for _, e in first] == [STATIC_OBSTACLE] and second == [] and [e for _, e in later] == [STATIC_OBSTACLE]

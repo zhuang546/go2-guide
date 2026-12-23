@@ -15,12 +15,16 @@ MIN_TURN_RAD_S = .3
 TURN_FLOOR_FROM_RAD_S = .05
 
 
+# 横歩きは、走行エンジン（local_nav.py）が障害物の間から短く抜け出すときだけ使う。
+MAX_LATERAL_MPS = .3
+
+
 def scaled_velocity(velocity, hold, speed_scale):
-    """人の通過待ち（hold）では止め、人以外の障害物の手前ではspeed_scaleで前進だけ減速する。"""
+    """(前後, 左右, 旋回)。人の通過待ち（hold）では止め、人以外の障害物の手前ではspeed_scaleで前後だけ減速する。"""
     if velocity is None or hold:
         return None
     scale = speed_scale if math.isfinite(speed_scale) else 0.
-    return (velocity[0] * min(1., max(0., scale)), velocity[1])
+    return (velocity[0] * min(1., max(0., scale)), velocity[1], velocity[2])
 
 
 def walk_floor(velocity):
@@ -32,25 +36,25 @@ def walk_floor(velocity):
     """
     if velocity is None:
         return None
-    x, z = velocity
+    x, y, z = velocity
     if WALK_FLOOR_FROM_MPS <= x < MIN_WALK_MPS:
         x = MIN_WALK_MPS
-    if abs(x) < WALK_FLOOR_FROM_MPS and TURN_FLOOR_FROM_RAD_S <= abs(z) < MIN_TURN_RAD_S:
+    if abs(x) < WALK_FLOOR_FROM_MPS and abs(y) < WALK_FLOOR_FROM_MPS and TURN_FLOOR_FROM_RAD_S <= abs(z) < MIN_TURN_RAD_S:
         z = math.copysign(MIN_TURN_RAD_S, z)
-    return (x, z)
+    return (x, y, z)
 
 
 def allowed_velocity(now, command, command_time, state_time, scan_time, active_time, active):
-    """新しく有効なNav2の指令の(前進, 旋回)。速度の上限では切らない（速さはNav2の設定で決まる）。"""
+    """新しく有効な指令の(前後, 左右, 旋回)。速度の上限では切らない（速さは指令を出す側の設定で決まる）。"""
     if not active or any(not math.isfinite(v) for v in command):
         return None
     if any(not 0 <= now - stamp <= limit for stamp, limit in ((command_time, .3), (state_time, .5), (scan_time, .5), (active_time, .5))):
         return None
-    # Only linear.x and angular.z are supported by this configuration.
+    # Only linear.x, a small linear.y and angular.z are supported by this configuration.
     x, y, z, ax, ay, az = command
-    if any(abs(v) > 1e-6 for v in (y, z, ax, ay)):
+    if any(abs(v) > 1e-6 for v in (z, ax, ay)) or abs(y) > MAX_LATERAL_MPS + 1e-6:
         return None
-    return (x, az)
+    return (x, y, az)
 
 
 def route_length(points):

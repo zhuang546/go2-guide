@@ -138,6 +138,16 @@ class UtteranceSegmenter:
     def speaking(self):
         return self._speech is not None
 
+    def after_pause(self, pcm, pause=0.12):
+        """The part of `pcm` from its first pause on, or nothing when it never falls quiet."""
+        threshold = max(self._min_rms, self._floor * self._noise_ratio)
+        quiet, needed = 0, round(pause * FRAMES_PER_SECOND)
+        for end in range(FRAME_BYTES, len(pcm) + 1, FRAME_BYTES):
+            quiet = quiet + 1 if _rms(pcm[end - FRAME_BYTES:end]) < threshold else 0
+            if quiet >= needed:
+                return pcm[end - quiet * FRAME_BYTES:]
+        return b""
+
     def feed(self, pcm, *, max_seconds=TURN_MAX_SECONDS):
         """Add audio. Return one finished utterance as WAV and drop the audio after it."""
         self._pending += pcm
@@ -193,13 +203,20 @@ class Heard:
 class WakeListener:
     """Route microphone audio by what the robot is waiting for."""
 
-    def __init__(self, wake_word=None, *, idle_timeout=30.0, settle=0.3, segmenter=None, hotword=None):
-        """With `hotword` (see hotword.py), its model spots the call and nothing heard while asleep is transcribed."""
+    def __init__(self, wake_word=None, *, idle_timeout=30.0, settle=0.3, recover=None, segmenter=None, hotword=None):
+        """With `hotword` (see hotword.py), its model spots the call and nothing heard while asleep is transcribed.
+
+        People often answer before the robot has begun to listen, which used to cut the first word:
+        「トイレに行きたいです」 arrived as 「に行きたいです」 (2026-12-16). Of the last `recover` seconds before
+        listening starts, whatever follows a pause is therefore kept. The robot's own fading voice has no pause before it.
+        """
         self.wake_word = wake_word or WakeWord()
         self.hotword = hotword
         self._segmenter = segmenter or UtteranceSegmenter()
         self._idle_bytes = round(idle_timeout * SAMPLE_RATE) * 2
         self._settle_bytes = round(settle * SAMPLE_RATE) * 2
+        self._recover_bytes = round((settle if recover is None else recover) * SAMPLE_RATE) * 2
+        self._before = bytearray()
         self._mode = None
         self._skip = self._silence = self._unanswered = self._carried = 0
 
@@ -215,6 +232,10 @@ class WakeListener:
     def calls(self, text):
         """Whether typed or transcribed `text` calls the robot."""
         return self.wake_word.matches(text) or (self.hotword is not None and self.hotword.says(text))
+
+    def _remember(self, pcm):
+        self._before += pcm
+        del self._before[:max(0, len(self._before) - self._recover_bytes)]
 
     def ignored(self):
         """The last turn was not meant for the robot, so it does not restart the idle timeout."""
@@ -235,16 +256,25 @@ class WakeListener:
             if mode == "wake" and self.hotword is not None:
                 self.hotword.reset()
         if mode is None:
+            self._remember(pcm)
             return None
         skipped = min(self._skip, len(pcm))
         self._skip -= skipped
+        if mode == "turn":
+            self._remember(pcm[:skipped])
+        else:
+            self._before.clear()
         pcm = pcm[skipped:]
+        early = b""
+        if self._before and not self._skip:
+            early = self._segmenter.after_pause(bytes(self._before))
+            self._before.clear()
         if mode == "wake" and self.hotword is not None:
             if not self.hotword.feed(pcm):
                 return None
             self._mode, self._unanswered = None, 0
             return Heard("call")
-        audio = self._segmenter.feed(pcm, max_seconds=WAKE_MAX_SECONDS if mode == "wake" else TURN_MAX_SECONDS)
+        audio = self._segmenter.feed(early + pcm, max_seconds=WAKE_MAX_SECONDS if mode == "wake" else TURN_MAX_SECONDS)
         if audio is not None:
             self._mode = None
             self._unanswered = self._silence + len(audio)

@@ -141,6 +141,18 @@ def make_sink(name: str):
     return LocalSink() if name == "local" else NullSink()
 
 
+async def pc_sink(error: BaseException):
+    """Go2のスピーカーが使えないときの代わり。PCのスピーカー、それも無ければ文字だけ。音声の不調だけで走行を止めない。"""
+    from integration.obstacle_voice import LocalSink
+    print(f"Go2のスピーカーを使えないため、PCで再生します（{type(error).__name__}: {error}）。"
+          "スマートフォンのUnitreeアプリが接続中なら終了してください（Go2のWebRTCは同時に1つだけ）。", flush=True)
+    try:
+        return await LocalSink().__aenter__()
+    except RuntimeError as exc:
+        print(f"PCでも再生できません（{exc}）。文字だけ残します。", flush=True)
+        return NullSink()
+
+
 async def serve(sink_name: str, topic: str, status_topic: str) -> None:
     import rclpy
     from rclpy.node import Node
@@ -163,6 +175,10 @@ async def serve(sink_name: str, topic: str, status_topic: str) -> None:
             state["pending"] = len(pending)
             data = json.dumps(state, ensure_ascii=False)
         publisher.publish(String(data=data))
+
+    def note_fallback(error):
+        with lock:
+            state.update(sink="local", error=f"{type(error).__name__}: {error}")
 
     def receive(message):
         try:
@@ -202,7 +218,13 @@ async def serve(sink_name: str, topic: str, status_topic: str) -> None:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await entering
                 return
-            entering.result()
+            try:
+                entering.result()
+            except Exception as exc:
+                if sink_name != "go2":
+                    raise
+                sink = await pc_sink(exc)
+                note_fallback(exc)
         except Exception as exc:
             with lock:
                 state.update(state="error", error=f"{type(exc).__name__}: {exc}")
@@ -217,9 +239,14 @@ async def serve(sink_name: str, topic: str, status_topic: str) -> None:
                 try:
                     await asyncio.wait_for(wake.wait(), 1.0)
                 except asyncio.TimeoutError:
-                    # 案内がない間も接続を確かめる。切れていれば終了し、走行側が検知して止まる。
+                    # 案内がない間も接続を確かめる。切れていれば、以後はPCで再生する。
                     if hasattr(sink, "check"):
-                        sink.check()
+                        try:
+                            sink.check()
+                        except RuntimeError as exc:
+                            await sink.__aexit__(None, None, None)
+                            sink = await pc_sink(exc)
+                            note_fallback(exc)
                     continue
                 wake.clear()
                 while not stop.is_set() and (item := select_next(pending, time.monotonic())) is not None:
@@ -228,7 +255,15 @@ async def serve(sink_name: str, topic: str, status_topic: str) -> None:
                         state["playing"] = key
                     publish_status()
                     print(f"再生: {PHRASES[key]}", flush=True)
-                    await sink.play(cache_path(key))
+                    try:
+                        await sink.play(cache_path(key))
+                    except RuntimeError as exc:
+                        if sink_name != "go2" or not hasattr(sink, "check"):
+                            raise
+                        await sink.__aexit__(None, None, None)
+                        sink = await pc_sink(exc)
+                        note_fallback(exc)
+                        await sink.play(cache_path(key))
                     with lock:
                         state.update(playing=None, last_played=key, played_count=state["played_count"] + 1)
                     publish_status()

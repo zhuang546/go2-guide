@@ -22,7 +22,8 @@ def test_start_direction_turn_and_arrival():
     a = GuideAnnouncer(settle_time=1.0)
     assert start(a) == ["start"]
     assert a.on_direction("STRAIGHT", 0.0) == []
-    assert keys(a.tick(1.0)) == ["straight"]
+    assert a.tick(1.0) == []                                   # 「直進します」は2秒続いてから
+    assert keys(a.tick(2.0)) == ["straight"]
     assert a.tick(5.0) == []                                   # 同じ方向は繰り返さない
     assert a.on_direction("LEFT", 6.0) == []
     assert keys(a.on_direction("LEFT", 7.1)) == ["left"]
@@ -37,10 +38,22 @@ def test_short_flicker_is_not_announced():
     a = GuideAnnouncer(settle_time=1.0)
     start(a)
     a.on_direction("STRAIGHT", 0.0)
-    a.tick(1.0)
-    a.on_direction("RIGHT", 2.0)
-    a.on_direction("STRAIGHT", 2.4)                            # 再計画による一瞬の揺れ
-    assert a.tick(5.0) == []
+    a.tick(2.0)
+    a.on_direction("RIGHT", 7.0)
+    a.on_direction("STRAIGHT", 7.4)                            # 再計画による一瞬の揺れ
+    assert a.tick(10.0) == []
+
+
+def test_directions_are_not_read_back_to_back():
+    a = GuideAnnouncer(settle_time=1.0)
+    start(a)
+    a.on_direction("LEFT", 0.0)
+    assert keys(a.tick(1.0)) == ["left"]
+    a.on_direction("RIGHT", 2.0)                               # すぐ次の曲がり角
+    assert a.tick(3.5) == []
+    assert keys(a.tick(5.0)) == ["right"]                      # 前の案内から4秒空けて読む
+    a.on_direction("ARRIVING", 5.5)
+    assert keys(a.tick(6.5)) == ["arriving"]                   # 到着は待たせない
 
 
 def test_person_hold_and_resume():

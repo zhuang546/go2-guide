@@ -182,7 +182,7 @@ def main():
                 why = 'hold（停止判定）'
             else:
                 why = ''
-            sent = f'x={cmd[0]:.3f} z={cmd[1]:.3f}' if cmd is not None else '停止'
+            sent = f'x={cmd[0]:.3f} y={cmd[1]:.3f} z={cmd[2]:.3f}' if cmd is not None else '停止'
             if self.robot_state is not None:
                 mode, gait = self.robot_state
                 older = next((pose for pose in self.poses if self.poses[-1][0] - pose[0] <= 1.), None)
@@ -212,7 +212,7 @@ def main():
             return f' | 近い点 全周={texts[0]} 正面={texts[1]}'
 
         def keep_lease(self):
-            """リースを更新する。待機中（goalなし）に失効したら取り直す。走行中の失効は止めたままにする。"""
+            """リースを更新する。失効したら止まり、1秒後に取り直す（走行中でも。取り直した直後に必ず一度止める）。"""
             inputs = self.readiness(check_lease=False)
             if inputs != self.last_reason:
                 # 入力が途切れる間はリースを更新できず、長引くと失効する。原因を追えるよう変化を記録する。
@@ -224,8 +224,8 @@ def main():
             elif self.lease_failed_at is None:
                 self.lease_failed_at = now
                 self.get_logger().warning(f'{self.lease.failure}（goal実行中={self.active}）')
-            elif not self.active and not self.moving and now - self.lease_failed_at >= 1.:
-                self.get_logger().info('待機中のため、Sportリースを取り直します。')
+            elif not self.moving and now - self.lease_failed_at >= 1.:
+                self.get_logger().info('Sportリースを取り直します。')
                 self.lease.restart()
                 self.lease_failed_at = None
             if inputs is None:
@@ -248,10 +248,10 @@ def main():
             if reason is not None:
                 cmd = None
             self.trace(allowed, cmd, reason)
-            if cmd is None or (abs(cmd[0]) < 1e-5 and abs(cmd[1]) < 1e-5):
+            if cmd is None or all(abs(v) < 1e-5 for v in cmd):
                 self.stop()
             else:
-                self.send(1008, {'x': cmd[0], 'y': 0.0, 'z': cmd[1]})
+                self.send(1008, {'x': cmd[0], 'y': cmd[1], 'z': cmd[2]})
                 self.moving = True
 
     rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)

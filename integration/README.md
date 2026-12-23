@@ -6,6 +6,7 @@
 走行中の案内の読み上げ（下の`guide_voice`と同じWAV）を1つのプロセスで行い、Go2のWebRTCはこのプロセスだけが使います。
 
 - マイクはPC（画面 `http://127.0.0.1:8765`、ChromeかEdge）、声はGo2のスピーカー（`--voice local`ならPC）。
+  Go2とのWebRTC接続が切れたときは、走行を続けたまま、続きをこの画面（PCのスピーカー）で読み上げます。
   Go2が話している間と案内中は聞きません。案内の中止は画面の「案内を中止する」、端末の`停止`、リモコンで行います。
 - 呼びかけ：openWakeWordで「Hey Jarvis」「Alexa」を聞き分けます（英語の呼びかけのみ）。`interaction/LLM/.env`の
   `WAKE_MODEL`（例 `hey_jarvis`。`off`で音声認識による判定）と`WAKE_THRESHOLD`（既定0.5）で変えます。
@@ -31,6 +32,7 @@ ros2 run go2_guide guide_voice check            # WAVが揃っているか確認
 ros2 run go2_guide guide_voice run --sink local # PCのスピーカーで単体確認
 ```
 
+Go2とのWebRTC接続を開けない・切れたときは、走行を止めずにPCのスピーカーで読み上げ、それも使えなければ文字だけにします。
 状態は`/navigation/voice_status`（JSON）に出します。下の`obstacle_voice`・`mat_result_voice`とは同時に使いません。
 
 Go2への送り方（`--sink go2`、既定）：PCのWAVをWebRTCの音声トラックで流し、Go2のスピーカーで鳴らします
@@ -59,7 +61,7 @@ interaction（`interaction/go2_voice`）の文言・TTS・Go2スピーカーで�
 - `run`：起動時にWAVをGo2へ一度だけアップロードし（同名の古い音声は消して入れ直す。interactionの`open_robot`とAudioHubを使用）、
   イベントを受けたら再生だけを行います。3秒以上前のイベントは読まず、停止/再開が連続した場合は最新だけを読みます。
   終了時（Ctrl+C）にアップロードした音声をGo2から削除します。
-- `--sink local`はPCのスピーカー（Ubuntuは`aplay`）で再生します。Go2なしの確認用です。
+- `--sink local`はPCのスピーカーで再生します（`aplay`、使えなければ`ffplay`）。Go2なしの確認用です。
 
 ## 準備（中央PC、一度だけ）
 

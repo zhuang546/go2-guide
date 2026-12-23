@@ -63,19 +63,19 @@ WAV作成にはOpenRouter設定とffmpegが必要です。走行時はWAVを再�
 音声でエラーが起きても、端末には走行の結果と終了コードが残ります。
 
 2c. 障害物・RViz・音声案内と一括で起動する（統合起動）
-障害物担当のgo2_perception（カメラ・YOLO、人の前での一時停止、人以外の障害物の手前での減速、
+走行エンジン（go2_local_nav.py。LiDARで避ける・止まる）、障害物担当のgo2_perception（カメラ・YOLO、
 進行方向の判定）、RVizの案内表示、日本語の音声案内を同時に起動する入口がgo2_guideパッケージです。
   ros2 run go2_guide guide D10 F03
 詳細はnavigation/ros2_ws/src/go2_guide/README.mdを参照してください。内部では次と同じです。
   python3 mat_navigate.py --initial-mat D10 --initial-yaw-deg 0 --initial-position-verified --goal F03 \
     --live --map-verified --with-perception --rviz --voice go2
-走行速度はCLIでは指定しません。前進0.6m/s・旋回1.5rad/s（motion_guard.pyのMAX_LINEAR_MPS・MAX_YAW_RAD_S）を
-Nav2の巡航速度に使います。GO2移動変換は上限で切りません。
+走行エンジンのしくみ・実機での走らせ方・ログの読み方はnavigation/docs/local_nav.mdにあります。
+走行速度はCLIでは指定しません。最高速度は前進0.45m/s・旋回0.9rad/s（local_nav.pyのNavConfig）です。
+以前のNav2に戻すとき（GO2_NAV_ENGINE=nav2）は、前進0.6m/s・旋回1.5rad/s（motion_guard.py）です。
 Go2内蔵の障害物回避は安全装置として常に有効のまま（実機走行中も無効にしない）です。
---with-perceptionでは、GO2移動変換が/navigation/hold（人の通過待ち）で停止し、/navigation/speed_scaleで減速します。
-人の通過待ちの間も、Nav2の進捗判定は30秒まで待ちます。
-カメラ・YOLOの検出が途切れた間は/navigation/holdで停止して待ち、5秒を超えて途切れた場合や、
-人の停止判定・音声プログラム自体が止まった場合は、安全のため走行を中止します。
+カメラで見つけた人の前では、既定では停止しません（通路の脇に座っている人でも止まり続けたため）。
+perception.yamlのperson_stopをtrueにすると/navigation/holdで停止し、検出が5秒を超えて途切れると走行を中止します。
+障害物の案内・音声のプログラム自体が終了した場合は、走行を中止します。
 --voiceは到着・中止も読み上げるため、--speak-resultとは同時に使えません（Go2のWebRTCは1接続）。
 
 3. ROSなしで地図・座標・静的な経路を確認する

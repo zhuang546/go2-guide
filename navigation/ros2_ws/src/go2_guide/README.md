@@ -4,8 +4,8 @@
 
 | 担当 | 起動されるもの |
 |---|---|
-| 経路生成・走行（go2_mat_navigation） | LiDAR TF・Scan・Odometry TF、初期位置、Nav2、GO2移動変換（Sportリース） |
-| 障害物（go2_perception） | カメラ・YOLO、人の前での一時停止、人以外の障害物の手前での減速、進行方向の判定、案内の文言と画面 |
+| 経路生成・走行（go2_mat_navigation） | LiDAR TF・Scan・Odometry TF、初期位置、走行エンジン、GO2移動変換（Sportリース） |
+| 障害物（go2_perception） | カメラ・YOLO、進行方向の判定、案内の文言と画面 |
 | 表示 | RViz（地図・経路・LiDAR・YOLO映像・「直進」「左折」などの日本語の案内バナー） |
 | 音声（integration / interaction） | 進行方向・障害物・到着の日本語の読み上げ（Go2スピーカー。WebRTCは1接続） |
 
@@ -35,7 +35,7 @@ ros2 run go2_guide guide D10                      # 目的地なし：待機し�
 - 実行前にGo2の基準点を出発マットの中心に置き、`--start-yaw`の向きで停止させます（この方式はAMCLを使わず、
   指定した初期位置を基準にオドメトリを地図へ変換します）。
 - 既存のNav2・SLAM・Scan/TF・WebRTC音声プログラム・スマホアプリは終了しておきます。
-- 終了はCtrl+C（Nav2の取消とGo2の停止の後、全プロセスを終了）。リモコンで停止できる人を必ず配置します。
+- 終了はCtrl+C（走行の取消とGo2の停止の後、全プロセスを終了）。リモコンで停止できる人を必ず配置します。
 - 主なオプション：`--voice go2|local|none`、`--no-rviz`、`--camera gst|sdk2|none`、`--network-interface`、
   `--use-existing-inputs`、`--dry-run`（実行するコマンドの表示だけ）。Go2内蔵の障害物回避は安全装置として常に有効のまま（実機走行中も無効にしない）。
 
@@ -68,30 +68,38 @@ Parallelsの「デバイス → USB と Bluetooth」でUSB-LANを接続し直し
 
 ## 走行中の動作
 
+避ける・止まる・減速は走行エンジンがLiDARだけで行います。しくみ・ログの読み方・調整は[docs/local_nav.md](../../../docs/local_nav.md)にあります。
+
 | 状況 | 動作 | 画面・音声（日本語） |
 |---|---|---|
-| 案内開始 | Nav2のgoalを送信 | 目的地への案内を開始します。 |
-| 進行方向が変わった（1秒続いたら） | ― | 直進します。／左に曲がります。／右に曲がります。／まもなく目的地に到着します。 |
-| 前方の通路に人（機体の前端から0.65 m以内）※`person_stop: true`の場合 | 停止（Nav2のgoalは残す） | 前方に人がいるため、一時停止します。 |
-| 人がいなくなった（1.5秒） | 再開 | 前方が空きました。案内を再開します。 |
-| カメラ・YOLOの検出が途切れた | 停止（5秒を超えたら中止） | 画面のみ：カメラの映像を確認しています |
-| 障害物（人を含む）が機体の前端から0.8 m以内（LiDAR） | 前進速度を半分に | 障害物が近いため、ゆっくり進みます。 |
-| Nav2が迂回 | 迂回経路を走行 | 前方に障害物があります。迂回します。 |
+| 案内開始 | 走行エンジンへ目的地を送信 | 目的地への案内を開始します。 |
+| 進行方向が変わった（1秒、直進は2秒続いたら。次の方向の案内まで4秒空ける） | ― | 直進します。／左に曲がります。／右に曲がります。／まもなく目的地に到着します。 |
+| 道が塞がれて1秒以上待っていて、近くに人がいる | 空くまで止まって待つ。空かなければ回り道 | 前方に人がいるため、一時停止します。 |
+| 再び動き出した（1秒） | 再開 | 前方が空きました。案内を再開します。 |
+| 道が塞がれて1秒以上待っていて、近くに人がいない | 同上 | 前方に障害物があります。迂回します。 |
+| 物を避けて進む | 回り道を走行 | 前方に障害物があります。迂回します。 |
+| カメラ・YOLOの検出が途切れた | そのまま走行 | ― |
+| Go2の音声（WebRTC）が切れた | そのまま走行 | 続きはPCのスピーカー（対話の画面）で読み上げる |
 | 到着 | 停止 | 目的地に到着しました。 |
 | 到着できない・中止 | 停止 | 目的地に到着できなかったため、案内を中止します。 |
 
-- `perception.yaml`の`obstacle_arbiter`は`person_stop: true`（人の前で停止）です。`false`にすると人でも停止せず、カメラ（YOLO）は動きに使いません（RVizの表示のみ）。減速はLiDARの前方距離、回避はNav2（`/scan`）だけで行います。
-- 走行速度はCLIでは指定しません。前進0.6 m/s・旋回1.5 rad/s（旋回はGO2のリモコン操作時の速さ）で、`go2_mat_navigation/motion_guard.py`の`MAX_LINEAR_MPS`・`MAX_YAW_RAD_S`です。Nav2の巡航速度に使い、GO2移動変換は上限で切りません。GO2は約0.2 m/s未満の前進指令では歩き出さない（実機で0.12〜0.14 m/sが30秒間ほぼ前進せず）ため、GO2移動変換は0.05〜0.2 m/sの前進指令を0.2 m/sに持ち上げます。0.5 m/sを超えると障害物の手前の減速・停止が間に合わない場合があります。
-- 遅いその場旋回（実機で0.147 rad/sが14秒間回らず）はGO2移動変換が0.3 rad/sに持ち上げます（推定値。ログの「実測 旋回」で確認して`motion_guard.py`の`MIN_TURN_RAD_S`を調整）。
-- 到着は位置（0.15 m以内）だけで判定し、向きは見ません。ゴールの向きは経路の最後の進行方向にするので、到着後に向きを合わせる旋回をしません。
-- 走行には制限時間がありません。進まない場合はNav2の進捗判定（30秒）と再試行の後に「到着できなかった」で終わります。
+- 最高速度は前進0.45 m/s・旋回0.9 rad/s（`local_nav.py`の`NavConfig`）です。Go2は約0.2 m/s未満の前進指令では歩き出さないため、GO2移動変換は0.05〜0.2 m/sの前進指令を0.2 m/sに、遅いその場旋回を0.3 rad/sに持ち上げます。
+- 到着は位置（0.18 m以内）だけで判定し、向きは見ません。目的地に人や物があるときは、0.85 m以内まで来れば到着とします。
+- 走行全体の制限時間はありません。目的地へ近づけない状態が180秒続くと「到着できなかった」で終わります。
 - GO2移動変換は走行中、1秒ごとにNav2の指令・GO2へ送った速度・実測の移動/旋回の速さ（位置・向きの変化から計算）・止めた理由をログ（`logs/go2_velocity_bridge.py_*.log`）に残します。
-- 人の判定はYOLO（person）、減速の判定はLiDARの前方距離と迂回地点です（`go2_perception/config/perception.yaml`の
-  `obstacle_arbiter`：`slow_distance`、`slow_scale`など）。
-- カメラ・YOLOの検出が途切れたら、その場で停止して再開を待ちます（画面は「カメラの映像を確認しています」）。
-  5秒を超えて途切れた場合、または人の停止判定・音声プログラム自体が止まった場合は、安全のため走行を中止します。
+- 人かどうかの判定はYOLO（person）です（`go2_perception/config/perception.yaml`の`obstacle_arbiter`）。`person_stop: true`にすると
+  以前のようにカメラで見つけた人の前でも停止し、カメラの検出が5秒を超えて途切れると走行を中止します。
 - カメラ映像はGStreamer側で640x360・10fpsに落としてから配信します（2コアのVMで検出が途切れないように。
   `perception.yaml`の`gst_camera`：`output_width`・`output_height`、0で元の1280x720）。
+- 障害物の誤検出の確かめ方：`logs/go2_local_nav.py_*.log`の`近い障害物=(前,左)`を見ます。Nav2のときは、
+  `logs/go2_velocity_bridge.py_*.log`の「入力: 正常」「走行開始」と走行中の各行に、
+  スキャンで最も近い点（`近い点 全周=距離(向き) 正面=距離(向き)`）と機体の位置・向きが出ます。周りに何も無いのに
+  近い点（例：0.4 m前後が同じ向きに出続ける）があれば、機体自身・ケーブル・床の点です。
+  `logs/perception_*.log`の「判断：停止=… 減速=…」には、停止・減速が切り替わったときの人・LiDAR・迂回地点の距離が出ます。
+
+### 以前のNav2で走るとき（`GO2_NAV_ENGINE=nav2`）だけの設定
+
+- 障害物（人を含む）が機体の前端から0.8 m以内に入ると、前進速度を半分にします（「障害物が近いため、ゆっくり進みます。」）。
 - 人の通過待ちの間も、Nav2の進捗判定は30秒まで待ちます。
 - 経路は最初に1回計算し、costmapの障害物で塞がれたときだけ計算し直します（毎秒の再計算では経路が左右に入れ替わり、
   機体が向きを変え続けました。2026-12-16実機）。経路が無い・進めない場合はcostmapを消して3秒待ち、走行全体で30回まで
@@ -101,21 +109,16 @@ Parallelsの「デバイス → USB と Bluetooth」でUSB-LANを接続し直し
 
   | 環境変数 | 既定 | 内容 |
   |---|---|---|
-  | `GO2_NAV_LIVE_OBSTACLES` | `1` | `0`にするとLiDARの障害物をNav2のcostmapに入れません。Nav2は地図どおりに進み、**障害物を避けません**（人の前で止まる動作は残ります）。迂回でその場旋回が続く場合の切り分け用 |
+  | `GO2_NAV_LIVE_OBSTACLES` | `1` | `0`にするとLiDARの障害物をNav2のcostmapに入れません。Nav2は地図どおりに進み、**障害物を避けず、人の前でも止まりません**（`person_stop: true`にしたときだけ人の前で止まります）。迂回でその場旋回が続く場合の切り分け用 |
   | `GO2_SCAN_MIN_HEIGHT` | `-0.26` | 障害物とみなす高さの下限[m]（base_link基準）。床の点が障害物になる場合は`-0.20`などへ上げる |
   | `GO2_SCAN_RANGE_MIN` | `0.15` | base_linkからこれより近い点を使わない[m]。機体自身やケーブルの点が障害物になる場合は`0.45`などへ上げる |
-
-- 障害物の誤検出の確かめ方：`logs/go2_velocity_bridge.py_*.log`の「入力: 正常」「走行開始」と走行中の各行に、
-  スキャンで最も近い点（`近い点 全周=距離(向き) 正面=距離(向き)`）と機体の位置・向きが出ます。周りに何も無いのに
-  近い点（例：0.4 m前後が同じ向きに出続ける）があれば、機体自身・ケーブル・床の点です。
-  `logs/perception_*.log`の「判断：停止=… 減速=…」には、停止・減速が切り替わったときの人・LiDAR・迂回地点の距離が出ます。
 
 ## 仕組み
 
 ```text
 ros2 run go2_guide guide D10 F03
   └─ mat_navigate.py --initial-mat D10 --goal F03 --live --with-perception --rviz --voice go2
-       ├─ start_mat_navigation.py   LiDAR TF・/scan・odom TF・初期位置・Nav2（進捗判定30秒）
+       ├─ start_mat_navigation.py   LiDAR TF・/scan・odom TF・初期位置・走行エンジン（go2_local_nav.py）
        ├─ go2_velocity_bridge.py    /cmd_vel → Go2。/navigation/holdで停止、/navigation/speed_scaleで減速
        ├─ ros2 launch go2_perception go2_field.launch.py
        │    lidar_proximity・turn_guide・gst_camera・object_detector・obstacle_arbiter・guide_hud・avoid_switch・rviz2
@@ -124,8 +127,9 @@ ros2 run go2_guide guide D10 F03
 
 | Topic | 型 | 内容 |
 |---|---|---|
-| `/navigation/hold` | std_msgs/Bool | trueの間は停止（人の通過待ち） |
-| `/navigation/speed_scale` | std_msgs/Float32 | 前進速度の倍率（1.0=通常、減速中0.5） |
+| `/navigation/hold` | std_msgs/Bool | trueの間は停止（`person_stop: true`のときだけ） |
+| `/navigation/speed_scale` | std_msgs/Float32 | 前進速度の倍率（1.0=通常、減速中0.5。Nav2のときだけ使う） |
+| `/go2_nav/local_nav` | std_msgs/String（JSON） | 走行エンジンの状態（drive / wait など）・位置・妨げている障害物 |
 | `/navigation/announcement` | std_msgs/String（JSON） | 読み上げる案内 `{key, text, priority, stamp}` |
 | `/navigation/guide_text` | std_msgs/String（JSON） | 画面の見出し・補足（latched） |
 | `/navigation/guide_hud` | sensor_msgs/Image | RVizで見る案内バナー |

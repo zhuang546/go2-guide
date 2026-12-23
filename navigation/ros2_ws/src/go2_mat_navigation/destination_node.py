@@ -11,6 +11,11 @@ from map_model import DestinationRegistry, parse_request
 from motion_guard import MAX_LINEAR_MPS, final_heading, route_length
 
 PLANNING_TIMEOUT_S = 15.
+# 走行中に入力（点群・TF・リースなど）が途切れても、この秒数までは止まって待ち、戻れば続ける。
+# 途切れている間はGO2移動変換が機体を止めている。以前は一瞬の途切れで案内全体を中止していた。
+UNREADY_GRACE_S = 12.
+# 目的地が人や物で塞がっているとき、走行エンジンは近くの空いた所で到着とする（local_nav.pyのgoal_search）。
+ARRIVAL_CHECK_M = 1.6
 
 
 def create_node_class():
@@ -47,6 +52,7 @@ def create_node_class():
             self.bridge_status = None
             self.bridge_status_time = -math.inf
             self.started = self.cancel_started = 0.0
+            self.unready_since = None
             self.cancel_reason = ''
             self.buffer = tf2_ros.Buffer()
             self.listener = tf2_ros.TransformListener(self.buffer, self)
@@ -90,7 +96,7 @@ def create_node_class():
                     if reason:
                         return reason
                 if not self.lifecycle_ready:
-                    return 'Nav2の全ノードが有効になるまで待っています'
+                    return '走行エンジンの準備を待っています'
                 self.current_pose()
                 if not self.planner.server_is_ready():
                     return 'Nav2の経路計画アクションが起動していません'
@@ -173,6 +179,7 @@ def create_node_class():
                     raise ValueError('現在位置が地図の走行可能領域外です。自己位置推定を確認してください')
                 self.request_id, self.goal = request_id, goal
                 self.phase, self.started, self._goal_handle = 'planning', time.monotonic(), None
+                self.unready_since = None
                 self.token += 1
                 token = self.token
                 request = ComputePathToPose.Goal()
@@ -244,9 +251,10 @@ def create_node_class():
                     tf = self.current_pose()
                     p = tf.transform.translation
                     # 到着は位置だけで確かめる（向きはNav2側でも判定しない）。
-                    if math.hypot(p.x - self.goal['x'], p.y - self.goal['y']) > .3:
+                    distance = math.hypot(p.x - self.goal['x'], p.y - self.goal['y'])
+                    if distance > ARRIVAL_CHECK_M:
                         raise ValueError('到着応答と実測位置が一致しません')
-                    self.finish('arrived', destination=self.goal)
+                    self.finish('arrived', destination=self.goal, distance_m=round(distance, 2))
             except Exception as exc:
                 if self.phase == expected:
                     # This action has already returned; drop motion permission immediately.
@@ -279,11 +287,16 @@ def create_node_class():
         def tick(self):
             if self.phase in ('planning', 'navigating'):
                 try:
-                    self.current_pose()
-                    if self.live:
-                        reason = self.ready_reason()
-                        if reason:
-                            raise ValueError(reason)
+                    reason = self.ready_reason()
+                    if reason is None:
+                        if self.unready_since is not None:
+                            self.get_logger().info('走行の条件が戻ったので続けます')
+                        self.unready_since = None
+                    elif self.unready_since is None:
+                        self.unready_since = time.monotonic()
+                        self.get_logger().warning(f'止まって待ちます（最長{UNREADY_GRACE_S:.0f}秒）: {reason}')
+                    elif time.monotonic() - self.unready_since > UNREADY_GRACE_S:
+                        raise ValueError(reason)
                     # 走行には制限時間を設けない（進まなければNav2の進捗確認・再試行の後に失敗が返る）。
                     if self.phase == 'planning' and time.monotonic() - self.started > PLANNING_TIMEOUT_S:
                         raise ValueError(f'経路計画の制限時間（{PLANNING_TIMEOUT_S:.0f}秒）を超えました')

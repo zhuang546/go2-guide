@@ -1,7 +1,8 @@
 """Go2案内ロボットの統合起動。出発マットを指定すると、1つのコマンドで次をまとめて起動する。
 
-- 経路生成・走行（go2_mat_navigation）：LiDAR TF・Scan・Odometry TF、初期位置、Nav2、GO2移動変換
-- 障害物（go2_perception）：カメラ・YOLO、人の前での一時停止、人以外の障害物の手前での減速、進行方向の判定
+- 経路生成・走行（go2_mat_navigation）：LiDAR TF・Scan・Odometry TF、初期位置、走行エンジン、GO2移動変換
+  走行エンジンはgo2_local_nav.py（LiDARで避ける・止まる）。GO2_NAV_ENGINE=nav2で以前のNav2に戻す
+- 障害物（go2_perception）：カメラ・YOLO（「人がいるため一時停止」などの案内に使う）、進行方向の判定
 - 表示：RViz（地図・経路・LiDAR・YOLO映像・「直進」「左折」などの日本語の案内バナー）
 - 音声：進行方向・障害物・到着の日本語の案内をGo2のスピーカーで読み上げ（WebRTCは1接続）
 - 音声対話（目的地を付けない場合）：画面でマイクを有効にして「Hey Jarvis」と呼びかけ、行き先を話して確認すると案内を始める。
@@ -13,7 +14,7 @@
   ros2 run go2_guide guide D10 F03                  # 対話なし。D10の中心・図の右向き(0度)から出発しF03へ
   ros2 run go2_guide guide D10 F03 --start-yaw 90   # 出発時に図の上向き
 
-走行速度はCLIでは指定しない（go2_mat_navigation/motion_guard.pyのMAX_LINEAR_MPS・MAX_YAW_RAD_S）。
+走行速度はCLIでは指定しない（go2_mat_navigation/local_nav.pyのNavConfig。上限はmotion_guard.py）。
 終了はCtrl+C（停止・取消してから全プロセスを終了する）。リモコンで停止できる人を必ず配置すること。
 """
 
@@ -126,10 +127,16 @@ def main(argv=None):
         print("中止: " + str(exc), file=sys.stderr)
         return 2
     import_paths(repo)
-    from motion_guard import MAX_LINEAR_MPS as speed, MAX_YAW_RAD_S as turn
+    from navigation_config import nav_engine
+    engine = nav_engine()
+    if engine == "local":
+        from local_nav import NavConfig
+        speed, turn = NavConfig.max_speed, NavConfig.max_turn
+    else:
+        from motion_guard import MAX_LINEAR_MPS as speed, MAX_YAW_RAD_S as turn
     mode = "経路計算のみ（機体は動きません）" if args.plan_only else "実機走行"
     goal = args.goal or ("音声対話で決める" if args.voice != "none" else "端末に入力")
-    print(f"Go2案内: {args.start}（向き{args.start_yaw:g}度）→ {goal}、前進 {speed:g} m/s・旋回 {turn:g} rad/s、{mode}\n"
+    print(f"Go2案内: {args.start}（向き{args.start_yaw:g}度）→ {goal}、前進 {speed:g} m/s・旋回 {turn:g} rad/s（最大）、走行エンジン {engine}、{mode}\n"
           f"  音声: {args.voice}、RViz: {'なし' if args.no_rviz else 'あり'}、カメラ: {args.camera}", flush=True)
     if args.goal is None and args.voice != "none":
         print(f"  音声対話の画面: http://127.0.0.1:{args.dialogue_port} （準備ができたらChromeかEdgeで開き、"

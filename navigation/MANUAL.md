@@ -25,7 +25,7 @@ bash navigation/scripts/probe_go2_camera.sh --nic enx00e04c6803d9 --webrtc
 ```bash
 source /opt/ros/humble/setup.bash && source ~/unitree_ros2/setup.sh
 source navigation/.venv/bin/activate && source navigation/ros2_ws/install/setup.bash
-ros2 launch go2_perception go2_field.launch.py enable_detector:=true camera:=gst \
+ros2 launch go2_perception go2_field.launch.py enable_detector:=true person_stop:=true camera:=gst \
   network_interface:=enx00e04c6803d9 rviz:=true
 ```
 

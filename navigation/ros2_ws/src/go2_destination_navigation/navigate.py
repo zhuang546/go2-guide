@@ -208,6 +208,8 @@ def run_ros(args, ros_args, registry, one_request):
                 'image_topic:=' + args.image_topic, 'camera_info_topic:=' + args.camera_info_topic,
                 'image_is_rectified:=' + str(args.image_is_rectified).lower(),
                 'camera:=' + args.camera, 'rviz:=' + str(args.rviz).lower(),
+                # この入口はカメラでの停止を前提に内蔵回避を切るので、perception.yamlの既定によらず有効にする。
+                'person_stop:=true',
                 # 内蔵回避を切るのは、こちらが実機を動かし人の前での停止判定もある場合だけ。
                 'disable_builtin_avoid:=' + str(args.live and args.enable_detector
                                                 and not args.keep_builtin_avoid).lower(),

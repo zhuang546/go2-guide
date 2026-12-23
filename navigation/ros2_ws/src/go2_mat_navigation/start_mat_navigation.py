@@ -13,6 +13,7 @@ from map_model import DestinationRegistry
 from mat_navigate import CONFIG
 from go2_restamp import RESTAMPED_CLOUD, RESTAMPED_ODOM
 from navigate import Children
+from navigation_config import nav_engine
 
 ROOT = Path(__file__).resolve().parent
 FIELD_PROFILE = ROOT.parent / 'go2_perception' / 'config' / 'go2_field.yaml'
@@ -26,7 +27,12 @@ def commands(args):
     if not math.isfinite(args.yaw_deg):
         raise ValueError('向きは有限の数値にしてください')
     initial = [str(point['x']), str(point['y']), str(math.radians(args.yaw_deg))]
-    return [('initial_pose_anchor.py', ['--initial', *initial]),
+    anchor = ('initial_pose_anchor.py', ['--initial', *initial])
+    if nav_engine() == 'local':
+        if not args.prepare_go2_inputs:
+            raise ValueError('走行エンジンlocalにはGO2の点群が必要です。既存のScanを使う場合はGO2_NAV_ENGINE=nav2にしてください')
+        return [anchor, ('go2_local_nav.py', ['--config', str(Path(args.config).resolve()), '--odom-topic', args.odom_topic])]
+    return [anchor,
             ('start_nav2.py', ['--config', str(Path(args.config).resolve()), '--scan-topic', args.scan_topic, '--odom-topic', args.odom_topic,
                                '--progress-timeout', str(args.progress_timeout)])]
 
@@ -89,7 +95,7 @@ def main(argv=None):
         check_navigation_start(args.scan_topic)
         for name, arguments in items:
             children.start(name, arguments)
-        print('マット地図・初期位置の対応付け・Nav2を起動しています。移動指令は送信しません。\n'
+        print(f'マット地図・初期位置の対応付け・走行エンジン（{nav_engine()}）を起動しています。\n'
               'この端末は起動したままにし、別端末でmat_navigate.pyを実行してください。\n'
               '機体を持ち上げたりオドメトリをリセットした場合は、停止して初期位置を再設定してください。', flush=True)
         while True:

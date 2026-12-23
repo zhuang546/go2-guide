@@ -11,6 +11,9 @@
 - 人で停止していない間に、前方のLiDAR距離または迂回の原因地点がslow_distance以内なら減速する
   （speed_scale=slow_scale）。減速に入ったときSLOW_DOWNを出す（slow_announce_cooldown秒に1回まで）。
   離れてからslow_release_time秒で元の速度に戻す。
+- 走行エンジン（go2_mat_navigation/go2_local_nav.py）が動いているときは、止まる・避ける・減速はエンジンが
+  LiDARだけで行う。ここでは、エンジンが実際に塞がれて待っている間だけ案内を出す（近くに人がいれば
+  MOVING_OBSTACLE、いなければSTATIC_OBSTACLE。動き出したらPATH_CLEAR）。SLOW_DOWNは出さない。
 イベント名はinteraction/go2_voice/dialogue.pyのon_navigation_eventの語彙と同じにする。
 """
 
@@ -46,6 +49,9 @@ class GuardConfig:
     slow_announce_cooldown: float = 10.0  # SLOW_DOWNを再び出すまでの最短秒数
     # Falseなら人でも停止せず、カメラ（YOLO）は動きに使わない。減速はLiDARの距離だけで、回避はNav2が行う。
     person_stop: bool = True
+    # 走行エンジンが塞がれて待っているときの案内。
+    wait_announce_time: float = 1.0     # この秒数待ち続けたら案内する
+    static_cooldown: float = 15.0       # STATIC_OBSTACLEを再び出すまでの最短秒数
 
 
 def in_corridor(obj, width, height, center_fraction, min_height_ratio,
@@ -121,6 +127,49 @@ class ObstaclePolicy:
         self._announced_points = []
         self.slow = False
         self._last_near = self._last_slow_announce = float("-inf")
+        self._waiting_since = self._driving_since = None
+        self._last_static = float("-inf")
+
+    @property
+    def waiting(self):
+        """人のために止まっていると案内中か（画面表示用）。"""
+        return self._announced_block
+
+    def update_engine(self, now, executing, engine, nearby, detour=None):
+        """走行エンジンの状態（drive / rotate / wait / escape など）から案内イベントを決める。停止・減速はしない。"""
+        c = self.config
+        self.blocked = self.slow = False
+        if nearby:
+            self._last_person = now
+        if not executing:
+            self._announced_block, self._announced_points = False, []
+            self._waiting_since = self._driving_since = None
+            return []
+        person = now - self._last_person <= c.person_memory
+        events = []
+        if engine == "wait":
+            self._driving_since = None
+            self._waiting_since = now if self._waiting_since is None else self._waiting_since
+            if now - self._waiting_since >= c.wait_announce_time and not self._announced_block and person:
+                self._announced_block = True
+                events.append(MOVING_OBSTACLE)
+        elif engine in ("drive", "rotate"):
+            self._waiting_since = None
+            self._driving_since = now if self._driving_since is None else self._driving_since
+            if self._announced_block and now - self._driving_since >= c.wait_announce_time:
+                self._announced_block = False
+                events.append(PATH_CLEAR)
+        stuck = self._waiting_since is not None and now - self._waiting_since >= c.wait_announce_time
+        new_detour = (detour is not None and detour[2] <= c.static_announce_distance
+                      and all(hypot(detour[0] - x, detour[1] - y) > c.same_obstacle_radius
+                              for x, y in self._announced_points))
+        if (not person and not self._announced_block and (stuck or new_detour)
+                and now - self._last_static >= c.static_cooldown):
+            if new_detour:
+                self._announced_points.append((detour[0], detour[1]))
+            self._last_static = now
+            events.append(STATIC_OBSTACLE)
+        return events
 
     @property
     def speed_scale(self):

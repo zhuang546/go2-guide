@@ -102,7 +102,9 @@ class TravelLimitsTest(unittest.TestCase):
 
     def test_commands_are_not_capped_but_stale_ones_are_dropped(self):
         command = (1., 0., 0., 0., 0., 1.)
-        self.assertEqual(allowed_velocity(1., command, 1., 1., 1., 1., True), (1., 1.))
+        self.assertEqual(allowed_velocity(1., command, 1., 1., 1., 1., True), (1., 0., 1.))
+        self.assertEqual(allowed_velocity(1., (0., .25, 0., 0., 0., 0.), 1., 1., 1., 1., True), (0., .25, 0.))   # 短い横歩き
+        self.assertIsNone(allowed_velocity(1., (0., .8, 0., 0., 0., 0.), 1., 1., 1., 1., True))
         self.assertIsNone(allowed_velocity(1., command, 0., 1., 1., 1., True))
 
 
@@ -133,11 +135,11 @@ class CommandTest(unittest.TestCase):
 
 class SpeedAndObstacleTest(unittest.TestCase):
     def test_hold_stops_and_scale_slows_forward_only(self):
-        self.assertIsNone(scaled_velocity((.2, .3), True, 1.))
+        self.assertIsNone(scaled_velocity((.2, 0., .3), True, 1.))
         self.assertIsNone(scaled_velocity(None, False, 1.))
-        self.assertEqual(scaled_velocity((.2, .3), False, .5), (.1, .3))
-        self.assertEqual(scaled_velocity((.2, .3), False, float('nan')), (0., .3))
-        self.assertEqual(scaled_velocity((.2, .3), False, 3.), (.2, .3))
+        self.assertEqual(scaled_velocity((.2, 0., .3), False, .5), (.1, 0., .3))
+        self.assertEqual(scaled_velocity((.2, 0., .3), False, float('nan')), (0., 0., .3))
+        self.assertEqual(scaled_velocity((.2, 0., .3), False, 3.), (.2, 0., .3))
 
 
 class IntegratedCommandTest(unittest.TestCase):
@@ -249,19 +251,19 @@ class WalkFloorTest(unittest.TestCase):
 
     def test_slow_forward_is_raised_to_walking_speed(self):
         from motion_guard import MIN_WALK_MPS, walk_floor
-        self.assertEqual(walk_floor((0.134, 0.02)), (MIN_WALK_MPS, 0.02))
-        self.assertEqual(walk_floor((0.3, 0.0)), (0.3, 0.0))              # 速い指令はそのまま
-        self.assertEqual(walk_floor((1.5, 2.0)), (1.5, 2.0))              # 上限では切らない
-        self.assertEqual(walk_floor((0.016, -0.4)), (0.016, -0.4))       # 旋回中のごく小さい前進
-        self.assertEqual(walk_floor((0.0, 0.4)), (0.0, 0.4))
+        self.assertEqual(walk_floor((0.134, 0., 0.02)), (MIN_WALK_MPS, 0., 0.02))
+        self.assertEqual(walk_floor((0.3, 0., 0.0)), (0.3, 0., 0.0))              # 速い指令はそのまま
+        self.assertEqual(walk_floor((1.5, 0., 2.0)), (1.5, 0., 2.0))              # 上限では切らない
+        self.assertEqual(walk_floor((0.016, 0., -0.4)), (0.016, 0., -0.4))       # 旋回中のごく小さい前進
+        self.assertEqual(walk_floor((0.0, 0., 0.4)), (0.0, 0., 0.4))
         self.assertIsNone(walk_floor(None))                               # 停止（hold等）はそのまま
 
     def test_slow_turn_in_place_is_raised(self):
         from motion_guard import MIN_TURN_RAD_S, walk_floor
-        self.assertEqual(walk_floor((0.0, 0.147)), (0.0, MIN_TURN_RAD_S))   # 実機で回らなかった指令
-        self.assertEqual(walk_floor((0.0, -0.1)), (0.0, -MIN_TURN_RAD_S))   # 向きは保つ
-        self.assertEqual(walk_floor((0.0, 0.02)), (0.0, 0.02))              # ごく小さい値は止める扱い
-        self.assertEqual(walk_floor((0.3, 0.1)), (0.3, 0.1))                # 前進中の修正は変えない
+        self.assertEqual(walk_floor((0.0, 0., 0.147)), (0.0, 0., MIN_TURN_RAD_S))   # 実機で回らなかった指令
+        self.assertEqual(walk_floor((0.0, 0., -0.1)), (0.0, 0., -MIN_TURN_RAD_S))   # 向きは保つ
+        self.assertEqual(walk_floor((0.0, 0., 0.02)), (0.0, 0., 0.02))              # ごく小さい値は止める扱い
+        self.assertEqual(walk_floor((0.3, 0., 0.1)), (0.3, 0., 0.1))                # 前進中の修正は変えない
 
     def test_default_speed_matches_remote_control(self):
         from motion_guard import MAX_LINEAR_MPS, MAX_YAW_RAD_S
@@ -300,9 +302,21 @@ class ClockOffsetTest(unittest.TestCase):
         from go2_restamp import ClockOffset
         clock = ClockOffset()
         clock.update(100., 100.05)
-        self.assertAlmostEqual(clock.update(100.1, 103.15), 3.05)   # PCの時計が3秒進んだ
-        self.assertAlmostEqual(clock.update(100.2, 97.25), -2.95)   # 戻った場合は最小値ですぐ反映
+        late = [clock.update(100.1 + i * .01, 103.15 + i * .01) for i in range(25)]      # PCの時計が3秒進んだ
+        self.assertAlmostEqual(late[0], .05)                        # 1件だけでは時計の飛びとみなさない
+        self.assertAlmostEqual(late[-1], 3.05)
+        self.assertAlmostEqual(clock.update(100.4, 97.45), -2.95)   # 戻った場合は最小値ですぐ反映
         self.assertIsNone(ClockOffset().update(float('nan'), 1.))
+
+    def test_messages_delayed_by_a_busy_pc_do_not_move_the_clock(self):
+        """PCが2秒止まった後に古い分がまとめて届いても、時計の差は変わらない（変わると地図上の位置がずれる）。"""
+        from go2_restamp import ClockOffset
+        clock = ClockOffset()
+        for i in range(100):
+            clock.update(i * .01, i * .01 + .05)
+        for stamp in (1., 1.4, 1.8, 2.2, 2.6):
+            self.assertAlmostEqual(clock.update(stamp, 3.), .05)
+        self.assertAlmostEqual(clock.update(3., 3.05), .05)
 
     def test_old_samples_leave_the_window(self):
         from go2_restamp import ClockOffset

@@ -35,7 +35,7 @@
     base_frame: base_link
     lookahead: 1.5           # 経路上で何m先を見て向きを決めるか
     turn_angle_deg: 30.0     # これを超えるずれを左折・右折とする
-    arrive_distance: 0.5     # 残りの経路がこれ以下ならARRIVING
+    arrive_distance: 1.5     # 残りの経路がこれ以下ならARRIVING（1秒続いてから案内するので、短いと先に着いてしまう）
     rate: 5.0
     path_timeout: 0.0        # 経路をこの秒数受け取らなければ捨てる。0は捨てない（経路は塞がれたときだけ計算し直すため）
     navigation_timeout: 3.0
@@ -46,16 +46,17 @@
     detour_threshold: 0.3   # 旧経路からのずれ[m]。costmapの根拠も必要
     recovery_nodes: ["Spin", "BackUp", "Wait"]
 
-# 人(person)の前では停止して待ち、それ以外はNav2の迂回に任せて手前で案内する。
+# 停止・回避は走行エンジン（go2_local_nav.py）がLiDARで行う。カメラ（YOLO）は「人がいるので待つ」の案内に使う。
+# person_stop: trueにすると、以前のようにカメラで見つけた人でも停止する。通路の脇に座っている人でも止まり続けるので、
+# 人の多い教室では使わない（2026-12-16実機：約45秒止まった）。
 # 人での停止は、カメラ（YOLOの人の輪郭）とLiDARの点を対応付けて距離が求まった人だけで判定する。
 # カメラの内部パラメーター・TFは別のGo2・URDFの代用値（go2_field.yaml）。画像だけの人では止まらない。
 /**/obstacle_arbiter:
   ros__parameters:
     dynamic_labels: ["person"]
     person_distance_frames: 3      # カメラとLiDARで求めた人の距離を、直近この回数の中央値で使う
-    person_stop: true              # true: 前端からstop_distance以内の人で停止し「前方に人がいるため、一時停止します」
-                                   # false: 人でも停止せず、カメラ（YOLO）は動きに使わない（表示のみ）。減速はLiDAR、
-                                   # 回避はNav2（/scan）だけで行う（2026-12-09の実機テストで使用）。
+    person_stop: false             # true: 前端からstop_distance以内の人で停止し「前方に人がいるため、一時停止します」
+                                   # false: カメラ（YOLO）は動きに使わない（案内・表示のみ）。止まる・避けるのは走行エンジン
     stop_distance: 0.65            # 機体の前端からこの距離以内の前方の人で停止[m]（base_linkから1.0 m。カメラと対応付けた人のLiDAR距離で判定）
     front_offset: 0.35             # base_linkから機体前端まで[m]。LiDAR距離からこれを引いた空きで判定
     corridor_half_width: 0.6       # 通路とみなす左右の半幅[m]（距離が分かる場合）

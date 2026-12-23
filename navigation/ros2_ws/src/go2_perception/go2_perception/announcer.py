@@ -34,6 +34,9 @@ PRIORITY = {"person_stop": 2, "resume": 2, "arrived": 2, "stopped": 2, "start_fa
 DIRECTION_KEYS = {"STRAIGHT": "straight", "LEFT": "left", "RIGHT": "right", "ARRIVING": "arriving"}
 EVENT_KEYS = {"MOVING_OBSTACLE": "person_stop", "PATH_CLEAR": "resume",
               "STATIC_OBSTACLE": "static", "SLOW_DOWN": "slow"}
+# 方向の案内の間隔。机の間を曲がりながら進むと方向が次々に変わるので、続けて読み上げない[s]。
+DIRECTION_GAP = 4.0
+STRAIGHT_SETTLE = 2.0         # 「直進します」は、この秒数まっすぐが続いてから
 FINAL_KEYS = ("arrived", "stopped", "start_failed")
 FAILED_STATES = ("failed", "canceled", "cancel_unconfirmed")
 REJECTED_STATES = ("rejected", "rejected_by_server")
@@ -70,6 +73,7 @@ class GuideAnnouncer:
         self.last_text = ""
         self._pending = None          # (方向キー, 最初に見た時刻)
         self._announced_direction = None
+        self._direction_time = float("-inf")
         self._said_start = self._said_arriving = False
 
     def _say(self, key):
@@ -144,13 +148,16 @@ class GuideAnnouncer:
         if self.phase != "navigating" or self.hold or self._pending is None:
             return []
         key, since = self._pending
-        if now - since < self.settle_time or key == self._announced_direction:
+        settle = max(self.settle_time, STRAIGHT_SETTLE) if key == "straight" else self.settle_time
+        if now - since < settle or key == self._announced_direction:
+            return []
+        if key != "arriving" and now - self._direction_time < DIRECTION_GAP:
             return []
         if key == "arriving":
             if self._said_arriving:
                 return []
             self._said_arriving = True
-        self._announced_direction = key
+        self._announced_direction, self._direction_time = key, now
         return self._say(key)
 
     def on_event(self, event, now):

@@ -1,13 +1,16 @@
 # navigation：物体通知・進行方向表示・地図変換（go2_perception）
 
 障害物担当が作成する`go2_perception`パッケージの説明です。
-経路計画・経路追従・コストマップによる障害物回避は**Nav2**が行います。
-このパッケージは、Nav2が行わない次の3点を担当します。
+経路計画・経路追従・障害物回避は**走行エンジン**（`go2_mat_navigation/go2_local_nav.py`）が行います。
+しくみ・実機での走らせ方・ログの読み方・シミュレーションは[docs/local_nav.md](docs/local_nav.md)にあります。
+以前の**Nav2**は予備として残し、`GO2_NAV_ENGINE=nav2`で切り替えます。以下で「Nav2」と書いた動作のうち、
+経路・Action・costmapのTopicは走行エンジンも同じ名前で出します。
+このパッケージは、走行エンジンが行わない次の点を担当します。
 
 | 機能 | 実行ファイル | 概要 |
 |---|---|---|
 | 物体通知 | `object_detector` | カメラ画像を常にYOLOで認識して注釈画像を配信し、LiDAR点群で距離が求まれば前方に現れた物体（例：椅子）をJSONで他ノードへ通知 |
-| 人の前で停止 | `obstacle_arbiter` | 人なら停止（hold）して通過を待ち、それ以外はNav2の迂回の手前で案内イベントを出す |
+| 障害物の案内 | `obstacle_arbiter` | 走行エンジンが塞がれて待っている間、人がいるか・物かを区別して案内イベントを出す（`person_stop: true`なら人の前で停止も行う） |
 | カメラ入力 | `gst_camera` / `go2_camera` | GStreamer（マルチキャスト）またはSDK2でGo2前方カメラを`sensor_msgs/Image`にする |
 | 内蔵回避の無効化 | `avoid_switch` | 起動中だけGo2内蔵の障害物回避を無効にし、終了時に元に戻す |
 | カメラ検査 | `navigation/scripts/probe_go2_camera.sh` | 実機接続時に一度だけ、映像の取得方法を自動検査して結果ファイルを作る |
@@ -97,9 +100,14 @@ navigation/
 距離を求められない場合（未校正、点群がない・古い、枠の方向に点がない）は`obstacle_event`を出しません。
 カメラだけでは物体までの距離が分からず、「近くに現れた」と判断できないためです。
 
-### obstacle_arbiter（人の前で停止・静的障害物の案内）
+### obstacle_arbiter（障害物の案内・人の前での停止）
 
-「人（person）なら止まって待つ、それ以外はNav2の迂回に任せる」を判定します。
+既定（`person_stop: false`）では停止も減速もしません。走行エンジンが塞がれて1秒以上待っているときだけ、近くに人がいれば
+`MOVING_OBSTACLE`、いなければ`STATIC_OBSTACLE`を出し、動き出したら`PATH_CLEAR`を出します。
+通路の脇に座っている人でも止まり続けたため、カメラでの停止はやめました（2026-12-16実機：約45秒）。
+
+以下は`person_stop: true`のときの動作です。`navigation/scripts/test_go2_navigation.sh --enable-detector`は、
+Go2の内蔵回避を切って走るため、設定によらずこちらで動きます。
 
 - 前方の通路に人がいれば`/navigation/hold`をtrueにし、`/navigation/guide_event`へ`MOVING_OBSTACLE`を出します。
   `go2_velocity_bridge.py`はholdの間Go2を停止させます（Nav2のgoalは残るので、再開時は続きから進みます）。
@@ -266,7 +274,7 @@ ros2 run go2_perception build_map ~/maps/classroom.pcd ~/maps/classroom --floor-
 | | `cooldown` | 10.0 | 同じラベルを再通知するまで[s] |
 | turn_guide | `lookahead` | 1.5 | 経路上で何m先を見るか |
 | | `turn_angle_deg` | 30.0 | 左折・右折とするずれ[度] |
-| | `arrive_distance` | 0.5 | ARRIVINGとする残り距離[m] |
+| | `arrive_distance` | 1.5 | ARRIVINGとする残り距離[m] |
 | | `rate` | 5.0 | 判定の回数/秒 |
 
 ## 制限事項

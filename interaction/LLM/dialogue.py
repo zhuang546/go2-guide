@@ -109,11 +109,13 @@ class Turn:
 
 def system_message(
     prompt: str, pending: Destination | None = None, *, language: str = "ja", open_microphone: bool = False,
+    destinations: tuple[str, ...] = (),
 ) -> dict:
     data = None
     if pending is not None:
         data = {"destination_id": pending.id, "name": destination_name(language, pending.name, pending.id)}
     context = json.dumps({
+        "destinations": list(destinations),
         "pending_destination": data,
         "response_language": language,
         "microphone": "always_on" if open_microphone else "push_to_talk",
@@ -251,7 +253,8 @@ class Dialogue:
 
     async def _model_turn(self, turn: Turn, messages: list[dict]) -> str | None:
         def system(prompt):
-            return system_message(prompt, self._candidate, language=self.language, open_microphone=self._open_microphone)
+            return system_message(prompt, self._candidate, language=self.language, open_microphone=self._open_microphone,
+                                  destinations=tuple(self._name(place) for place in self._destinations.values()))
 
         context = [system(self._prompt), *self._opening]
         for previous in self._history:

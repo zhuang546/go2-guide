@@ -1,10 +1,19 @@
-"""Validate/import editor exports without depending on their download location."""
+"""Validate/import editor exports, and choose the driving engine."""
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
 
 from map_model import DestinationRegistry, MapModel
+
+
+def nav_engine():
+    """走行エンジン。local（既定）＝go2_local_nav.py、nav2＝以前のNav2。環境変数GO2_NAV_ENGINEで切り替える。"""
+    engine = os.environ.get('GO2_NAV_ENGINE') or 'local'
+    if engine not in ('local', 'nav2'):
+        raise ValueError('GO2_NAV_ENGINEはlocalかnav2にしてください: ' + engine)
+    return engine
 
 
 def import_editor_config(source, target):

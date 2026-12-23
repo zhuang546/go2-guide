@@ -21,7 +21,9 @@ def generate_launch_description():
     share = Path(get_package_share_directory("go2_perception"))
     config = str(share / "config/perception.yaml")
     profile = yaml.safe_load((share / "config/go2_field.yaml").read_text())
-    detector = yaml.safe_load(Path(config).read_text())["/**/object_detector"]["ros__parameters"]
+    settings = yaml.safe_load(Path(config).read_text())
+    detector = settings["/**/object_detector"]["ros__parameters"]
+    person_stop = settings["/**/obstacle_arbiter"]["ros__parameters"]["person_stop"]
     crop = {k: detector[k] for k in ("base_frame", "min_z", "max_z", "max_range", "self_box",
                                     "cloud_timeout", "announce_distance", "front_angle_deg")}
     arg = LaunchConfiguration
@@ -50,6 +52,8 @@ def generate_launch_description():
         DeclareLaunchArgument("enable_detector", default_value="false"),
         DeclareLaunchArgument("enable_guard", default_value=arg("enable_detector"),
                               description="人の前での停止・障害物案内（既定はenable_detectorと同じ）"),
+        DeclareLaunchArgument("person_stop", default_value=str(person_stop).lower(),
+                              description="カメラで見つけた人の前で停止する（既定はperception.yamlの値）"),
         DeclareLaunchArgument("camera", default_value="none",
                               description="none（既存Topic）/ gst（GStreamer）/ sdk2（unitree_sdk2py）"),
         DeclareLaunchArgument("network_interface", default_value="",
@@ -98,7 +102,7 @@ def generate_launch_description():
              remappings=[("cloud", arg("cloud_topic")), ("image", arg("image_topic")),
                          ("camera_info", arg("camera_info_topic"))]),
         Node(package="go2_perception", executable="obstacle_arbiter", namespace="navigation", output="screen",
-             condition=IfCondition(arg("enable_guard")), parameters=[config]),
+             condition=IfCondition(arg("enable_guard")), parameters=[config, {"person_stop": arg("person_stop")}]),
         Node(package="go2_perception", executable="guide_hud", namespace="navigation", output="screen",
              condition=IfCondition(arg("enable_hud")), parameters=[config, {
                  "use_sim_time": arg("use_sim_time"), "nav_status_topic": arg("nav_status_topic")}]),

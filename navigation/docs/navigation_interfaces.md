@@ -107,12 +107,13 @@ NavigateToPoseがEXECUTINGの間だけ出します。
 
 | 値 | 条件 | 読み上げ（interactionのMESSAGES、en） |
 |---|---|---|
-| `MOVING_OBSTACLE` | 前方の通路に人がいて停止した | Someone is passing. Please stop and wait. |
-| `PATH_CLEAR` | 人が`clear_time`秒いなくなり再開した | Let's continue. |
-| `STATIC_OBSTACLE` | 人以外の障害物による迂回地点に`static_announce_distance`以内まで近づいた | There's an obstacle ahead. Please go around it carefully. |
+| `MOVING_OBSTACLE` | 走行エンジンが塞がれて待っていて、近くに人がいる（`person_stop: true`では、前方の通路に人がいて停止した） | Someone is passing. Please stop and wait. |
+| `PATH_CLEAR` | `MOVING_OBSTACLE`の後、再び動き出した | Let's continue. |
+| `STATIC_OBSTACLE` | 走行エンジンが塞がれて待っていて、近くに人がいない。または、人以外の障害物による迂回地点に`static_announce_distance`以内まで近づいた | There's an obstacle ahead. Please go around it carefully. |
 
 ### `/navigation/hold`（std_msgs/Bool、5Hz）
 
+既定（`person_stop: false`）では常にfalseです。
 trueの間、`go2_velocity_bridge.py`はGo2を停止させます（Nav2のgoalは取り消しません）。
 bridgeは最後に受けた値を保つので、arbiterが止まってもhold中なら停止のままです。
 Nav2のprogress checkerは`movement_time_allowance=30`秒なので、30秒を超えて待つとgoalは失敗になります。
@@ -135,15 +136,15 @@ unitree_sdk2_pythonの`go2/obstacles_avoid`と同じAPI（SwitchSet=1001 `{"enab
 | LiDAR点群 | sensor_msgs/msg/PointCloud2 | `/utlidar/cloud` | Go2（unitree_ros2） |
 | カメラ画像 | sensor_msgs/msg/Image（rgb8/bgr8） | `/camera/image_raw` | 既存ドライバーまたはgo2_camera（SDK2） |
 | カメラ内部パラメーター | sensor_msgs/msg/CameraInfo | `/camera/camera_info` | 実機用校正YAML/ドライバー |
-| 経路 | nav_msgs/msg/Path | `/plan` | Nav2 planner_server |
+| 経路 | nav_msgs/msg/Path | `/plan` | 走行エンジン（nav2ではplanner_server） |
 | 実測運動 | nav_msgs/msg/Odometry | `/odom` | integration/localization（child_frame_idはbase_frame） |
 | ネイティブ状態 | unitree_go/msg/SportModeState（任意依存） | `/sportmodestate` | 授業のunitree_ros2 |
 | ネイティブ指令の観測 | unitree_api/msg/Request（任意依存） | `/api/sport/request` | 授業の操作プログラム（受動購読のみ） |
-| 速度指令 | geometry_msgs/msg/Twist | `/cmd_vel` | Nav2/駆動系（観測のみ） |
-| Nav2状態 | action_msgs/msg/GoalStatusArray | `/navigate_to_pose/_action/status` | Nav2 |
-| Nav2 feedback | NavigateToPose feedback message | `/navigate_to_pose/_action/feedback` | Nav2 |
-| 復旧動作 | nav2_msgs/msg/BehaviorTreeLog | `/behavior_tree_log` | Nav2 BT navigator |
-| 障害物根拠 | nav_msgs/msg/OccupancyGrid | `/global_costmap/costmap` | Nav2（同じ経路frame） |
+| 速度指令 | geometry_msgs/msg/Twist | `/cmd_vel` | 走行エンジン（nav2ではcontroller。観測のみ） |
+| 走行の状態 | action_msgs/msg/GoalStatusArray | `/navigate_to_pose/_action/status` | 走行エンジン／Nav2 |
+| 走行のfeedback | NavigateToPose feedback message | `/navigate_to_pose/_action/feedback` | 走行エンジン／Nav2 |
+| 復旧動作 | nav2_msgs/msg/BehaviorTreeLog | `/behavior_tree_log` | Nav2 BT navigator（走行エンジンは出さない） |
+| 障害物根拠 | nav_msgs/msg/OccupancyGrid | `/global_costmap/costmap` | 走行エンジン／Nav2（同じ経路frame） |
 | TF | `base_link`→LiDAR、`base_link`→カメラoptical frame、`map`→`base_link` | `/tf`、`/tf_static` | integration（static TF）、経路担当（localization） |
 
 Topic名は`perception.launch.py`の引数で変更できます。
@@ -209,6 +210,7 @@ header_time_status=FUTURE_UNSYNC/OLD_OR_DELAYEDはクロック問題の目印で
 
 ## 4. 経路担当への依頼：Nav2 costmapの設定
 
+既定の走行エンジン（[local_nav.md](local_nav.md)）はLiDARの点群を直接使うため、この設定は`GO2_NAV_ENGINE=nav2`のときだけ使います。
 動的な障害物の地図への反映は、Nav2のcostmapで行います。
 チームのNav2 YAMLのlocal costmap（必要ならglobal costmapにも）に、LiDAR点群を入力として追加します。
 

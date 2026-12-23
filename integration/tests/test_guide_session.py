@@ -304,6 +304,42 @@ def test_go2_does_not_answer_its_own_voice():
     run(scenario)
 
 
+def test_lost_go2_speaker_falls_back_to_the_page_and_the_dialogue_goes_on():
+    async def scenario():
+        session, link, speaker = make(propose("toilet"), confirm)
+
+        async def lost(*_):
+            raise RuntimeError("Go2とのWebRTC接続が切れました（failed）")
+        speaker.play = speaker.play_clip = lost
+        heard = []
+
+        async def page():   # 開いている画面：イベントを受け取り、届いた音声を再生し終えたと返す
+            while True:
+                for event in await session.get_events():
+                    if event["type"] == "speech" and "id" in event:
+                        heard.append(event["text"])
+                        await session.played(event["id"], True)
+                await asyncio.sleep(0.01)
+
+        async def check():
+            browser = asyncio.ensure_future(page())
+            try:
+                for text in ("ハロー、ロボット", "トイレに行きたい", "はい"):
+                    await until(lambda: not session._busy())
+                    await session.type(text)
+                await until(lambda: link.sent)
+                session.on_announcement({"key": "arrived", "priority": 100})
+                session.on_status({"state": "arrived", "request_id": link.sent[0][1]})
+                await until(lambda: any("到着" in text for text in heard))
+            finally:
+                browser.cancel()
+                await asyncio.gather(browser, return_exceptions=True)
+            assert "トイレへご案内してもよろしいですか？" in heard
+            assert session.voice_status()["sink"] == "local" and "WebRTC" in session.voice_status()["error"]
+        return session, check
+    run(scenario)
+
+
 def test_noise_phrases_and_sound_tags_are_removed_from_transcripts():
     from integration.guide_session import clean_transcript
     assert clean_transcript("ご清聴ありがとうございます。") == "" and clean_transcript("ありがとうございました") == ""

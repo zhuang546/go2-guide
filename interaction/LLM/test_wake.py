@@ -183,6 +183,23 @@ class ListenerTests(unittest.TestCase):
         # The robot's own voice may still ring for a moment after it stops speaking.
         self.assertIsNone(listener.feed(tone(0.25) + silence(1.5), "turn"))
 
+    def test_a_reply_begun_just_before_listening_keeps_its_first_word(self):
+        def reply(before, after, mode="turn"):
+            listener = WakeListener(recover=0.9)
+            self.assertIsNone(listener.feed(before, None))
+            return listener.feed(after, mode)
+        # The robot's voice ends, a pause, then a short 「はい」 that is over before the robot starts to listen.
+        heard = reply(tone(1.0) + silence(0.2) + tone(0.3), silence(1.8))
+        self.assertEqual(heard.kind, "turn")
+        self.assertAlmostEqual(duration(heard.audio), 0.2 + 0.3 + 0.2, delta=0.1)
+        # A long reply that runs on into the listening time arrives whole.
+        heard = reply(tone(1.0) + silence(0.2) + tone(0.3), tone(1.1) + silence(1.0))
+        self.assertAlmostEqual(duration(heard.audio), 0.2 + 1.4 + 0.2, delta=0.1)
+        # The robot's own voice, still ringing when listening starts, is not a reply.
+        self.assertIsNone(reply(tone(1.5), tone(0.25) + silence(1.5)))
+        # Nor is anything kept for the wake word.
+        self.assertIsNone(reply(silence(0.3) + tone(0.5), silence(2.0), "wake"))
+
     def test_a_silent_turn_times_out_but_standby_does_not(self):
         listener = WakeListener(idle_timeout=3)
         for _ in range(10):
@@ -208,8 +225,8 @@ class ListenerTests(unittest.TestCase):
 
         self.assertEqual(seconds_until_idle(lambda: None), 5.5)
         listener.feed(silence(0.2), None)
-        # Two ignored utterances have already used up about half of the five seconds.
-        self.assertEqual(seconds_until_idle(listener.ignored), 3.0)
+        # Two ignored utterances, lead-in included, have already used up about half of the five seconds.
+        self.assertEqual(seconds_until_idle(listener.ignored), 2.5)
 
 
 class HandsFreeClient(ScriptedClient):

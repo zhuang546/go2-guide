@@ -17,23 +17,33 @@ def anchor_transform(initial, odom):
     return initial[0] - c * odom[0] + s * odom[1], initial[1] - s * odom[0] - c * odom[1], angle
 
 
+def apply(offset, pose):
+    c, s = math.cos(offset[2]), math.sin(offset[2])
+    return offset[0] + c * pose[0] - s * pose[1], offset[1] + s * pose[0] + c * pose[1], wrap(offset[2] + pose[2])
+
+
 class Anchor:
+    """初期位置とオドメトリの対応。受信が途切れてもオドメトリはGO2の中で続いているので、対応は変えない。
+
+    オドメトリの値そのものが飛んだとき（リセットなど）は、飛ぶ直前の地図上の位置から続ける。
+    以前はどちらでも終了し、PCの負荷で0.75秒途切れただけで走行全体が止まっていた。
+    """
+
     def __init__(self, initial):
-        self.initial, self.offset, self.previous, self.fault = initial, None, None, None
+        self.initial, self.offset, self.previous, self.jumps = initial, None, None, 0
 
     def update(self, odom, stamp):
-        if self.fault:
-            raise ValueError(self.fault)
         if not math.isfinite(stamp) or not all(math.isfinite(v) for v in odom):
             raise ValueError('オドメトリが不正です')
         if self.previous:
             previous, last_stamp = self.previous
             dt = stamp - last_stamp
-            if dt == 0:
+            if -1. < dt <= 0:
                 return None
-            if dt < 0 or dt > .75 or math.dist(odom[:2], previous[:2]) > .1 + .6 * dt or abs(wrap(odom[2] - previous[2])) > .15 + 1.2 * dt:
-                self.fault = 'オドメトリの中断・位置飛びを検出しました。停止後、初期位置を合わせて再起動してください'
-                raise ValueError(self.fault)
+            moving = min(max(dt, 0.), 5.)       # この間に歩いて動ける範囲を超えたら、値が飛んだとみなす
+            if math.dist(odom[:2], previous[:2]) > .2 + 1. * moving or abs(wrap(odom[2] - previous[2])) > .3 + 2. * moving:
+                self.offset = anchor_transform(apply(self.offset, previous), odom)
+                self.jumps += 1
         if self.offset is None:
             self.offset = anchor_transform(self.initial, odom)
         self.previous = (odom, stamp)
@@ -64,11 +74,11 @@ def main():
 
         def tick(self):
             elapsed = time.monotonic() - self.started
-            names = [name for name, _ in self.get_node_names_and_namespaces()]
-            if 'amcl' in names or 'slam_toolbox' in names or names.count('go2_initial_pose_anchor') > 1:
-                raise RuntimeError('他の自己位置推定または初期位置プログラムが重複しています')
             # Discover existing map->odom before this node publishes any transform.
             if self.anchor.offset is None:
+                names = [name for name, _ in self.get_node_names_and_namespaces()]
+                if 'amcl' in names or 'slam_toolbox' in names or names.count('go2_initial_pose_anchor') > 1:
+                    raise RuntimeError('他の自己位置推定または初期位置プログラムが重複しています')
                 if self.buffer.can_transform('map', 'odom', Time()):
                     raise RuntimeError('既存のmap→odomがあります。終了してから初期位置を設定してください')
                 if elapsed < 1.:
@@ -82,12 +92,17 @@ def main():
             stamp = tf.header.stamp.sec + tf.header.stamp.nanosec / 1e9
             age = self.get_clock().now().nanoseconds / 1e9 - stamp
             if not -.1 <= age <= .5:
-                if elapsed > 15:
+                # 一度対応付けた後は、受信が戻るまで待つ（その間は走行側が止まっている）。
+                if self.anchor.offset is None and elapsed > 15:
                     raise RuntimeError('オドメトリの時刻が古いか、PCと機体の時刻が合っていません')
                 return
             t, q = tf.transform.translation, tf.transform.rotation
             yaw = math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
+            jumps = self.anchor.jumps
             offset = self.anchor.update((t.x, t.y, yaw), stamp)
+            if self.anchor.jumps != jumps:
+                self.get_logger().warning(f'オドメトリの値が飛びました（{self.anchor.jumps}回目）。直前の位置から続けます: '
+                                          f'今=({t.x:.2f}, {t.y:.2f}, {math.degrees(yaw):.0f}度)')
             if offset is None:
                 return
             output = TransformStamped()

@@ -20,8 +20,8 @@ RESTAMPED_ODOM = '/go2_nav/odom'
 class ClockOffset:
     """GO2の時刻をPCの時計へ直すオフセット[s]を、直近window_s秒の最小値で推定する。"""
 
-    def __init__(self, window_s=5.0, jump_s=1.0):
-        self.window_s, self.jump_s = window_s, jump_s
+    def __init__(self, window_s=5.0, jump_s=1.0, confirm=20):
+        self.window_s, self.jump_s, self.confirm, self.late = window_s, jump_s, confirm, 0
         self.samples = collections.deque()   # (受信時刻, 受信時刻 − 送信元の時刻)
 
     def update(self, source_stamp, receive_time):
@@ -30,10 +30,14 @@ class ClockOffset:
             return None
         delta = receive_time - source_stamp
         current = self.offset()
-        # 時計が1秒以上進んだ（差が急に増えた）ら、古い値を捨てて測り直す。
-        # 減る方向の飛びは最小値にすぐ反映される。
+        # 差が1秒以上増えた状態がconfirm件続いたら、時計が進んだとみなして測り直す。減る方向の飛びは最小値にすぐ反映される。
+        # 1件だけなら、PCが一瞬止まって遅れて届いただけ。時計の飛びと誤ると、古い位置に今の時刻が付いて地図上の位置がずれる。
         if current is not None and delta - current > self.jump_s:
+            self.late += 1
+            if self.late < self.confirm:
+                return current
             self.samples.clear()
+        self.late = 0
         self.samples.append((receive_time, delta))
         while self.samples and receive_time - self.samples[0][0] > self.window_s:
             self.samples.popleft()

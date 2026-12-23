@@ -335,6 +335,14 @@ class GuideSession(DemoSession):
     def ready(self) -> None:
         self._set_status(ready=True, state="ready")
 
+    def use_browser(self, error: BaseException) -> None:
+        """Go2のスピーカーが使えないとき、この後の声を対話の画面（PC）で再生する。音声の不調だけで走行を止めない。"""
+        if self.speaker is None:
+            return
+        self.speaker, self.play_audio = None, self._play_in_browser
+        self._set_status(sink="local", error=f"{type(error).__name__}: {error}")
+        self._emit("error", text=f"Go2のスピーカーを使えないため、この画面で再生します（{error}）。")
+
     def failed(self, error: BaseException) -> None:
         self._set_status(ready=False, state="error", error=f"{type(error).__name__}: {error}")
 
@@ -378,7 +386,13 @@ class GuideSession(DemoSession):
     async def _play_audio(self, text, audio):
         self._said = [*self._said[-2:], text]
         async with self._voice:
-            await super()._play_audio(text, audio)
+            try:
+                await super()._play_audio(text, audio)
+            except RuntimeError as error:
+                if self.speaker is None:
+                    raise
+                self.use_browser(error)
+                await super()._play_audio(text, audio)
 
     def _echo(self, transcript) -> bool:
         """マイクが拾ったGo2自身の声か（Go2の再生が遅れると、話し終えたはずの声が返事として届く）。"""
@@ -493,7 +507,7 @@ class GuideSession(DemoSession):
         return self.guidance_state == "guiding" or self._asleep()
 
     async def announce(self) -> None:
-        """読み上げ待ちの案内を順に再生する。Go2との接続が切れたら例外で終わる（走行側が検知して止まる）。"""
+        """読み上げ待ちの案内を順に再生する。"""
         while True:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._more.wait(), 0.5)
@@ -501,15 +515,26 @@ class GuideSession(DemoSession):
             while self._may_announce() and (item := select_next(self._pending, time.monotonic())) is not None:
                 await self._play_clip(item["key"])
 
+    async def _clip_on_go2(self, key: str) -> bool:
+        """案内をGo2のスピーカーで流す。使えなければFalse（途中で切れた場合は、以後ずっと画面で再生する）。"""
+        if self.speaker is None:
+            return False
+        self._emit("speech", text=PHRASES[key])
+        try:
+            await self.speaker.play_clip(cache_path(key))
+        except RuntimeError as error:
+            self.use_browser(error)
+            return False
+        return True
+
     async def _play_clip(self, key: str) -> None:
         text = PHRASES[key]
         async with self._voice:
             self._playing = key
             self._set_status(playing=key)
             try:
-                if self.speaker is not None:
-                    self._emit("speech", text=text)
-                    await self.speaker.play_clip(cache_path(key))
+                if await self._clip_on_go2(key):
+                    pass
                 elif self._page_open():
                     try:
                         await self._play_in_browser(text, cache_path(key).read_bytes(), "audio/wav")
@@ -527,12 +552,15 @@ class GuideSession(DemoSession):
     # ---- 常駐の仕事 ----
 
     async def watch(self) -> None:
-        """Go2との接続とナビゲーションを見張る。接続が切れたら例外で終わり、ナビゲーションが消えたら案内中を解く。"""
+        """Go2との接続とナビゲーションを見張る。接続が切れたら画面の音声に替え、ナビゲーションが消えたら案内中を解く。"""
         missing = 0
         while True:
             await asyncio.sleep(WATCH_PERIOD)
             if self.speaker is not None:
-                self.speaker.check()
+                try:
+                    self.speaker.check()
+                except RuntimeError as error:
+                    self.use_browser(error)
             trip = self._trip
             if trip is None or not trip.reply.done() or self.link.online():
                 missing = 0
@@ -625,7 +653,8 @@ async def serve(args) -> None:
         loop.add_signal_handler(signum, stop.set)
     link = NavigationLink(loop, announcement_topic=args.topic, voice_status_topic=args.status_topic)
     speaker = make_speaker(args.sink, args.volume / 100)
-    listener = WakeListener(wake_word, hotword=make_hotword(env_settings()))
+    # Go2の声は送り終えてから0.4〜0.8秒で鳴り終わる。その後に話し始めた返事の頭を、聞き始める前の音声から拾い直す。
+    listener = WakeListener(wake_word, hotword=make_hotword(env_settings()), recover=0.9 if args.sink == "go2" else None)
     session = GuideSession(places, SpeechCache(openrouter), link, speaker=speaker, listener=listener, sink=args.sink)
     link.start(session.on_status, session.on_announcement, session.voice_status)
     stopping = asyncio.ensure_future(stop.wait())
@@ -643,8 +672,9 @@ async def serve(args) -> None:
                 try:
                     connecting.result()
                 except Exception as exc:
-                    session.failed(exc)
-                    raise
+                    print(f"Go2のスピーカーにつながりません（{type(exc).__name__}: {exc}）。声は対話の画面（PC）で再生します。"
+                          "スマートフォンのUnitreeアプリが接続中なら終了してください（Go2のWebRTCは同時に1つだけ）。", flush=True)
+                    session.use_browser(exc)
             session.ready()
             html = page(wake=listener.prompt, speaker={"local": ""}.get(args.sink, args.sink),
                         navigation=args.navigation)

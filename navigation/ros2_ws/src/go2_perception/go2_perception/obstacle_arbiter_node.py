@@ -44,6 +44,7 @@ class ObstacleArbiter(Node):
         self._data = {name: None for name in INPUTS}
         self._received = {name: float("-inf") for name in INPUTS}
         self._logged = None  # 直近にログへ出した(停止, 減速)
+        self._engine, self._engine_received = None, float("-inf")   # 走行エンジンの状態（Nav2の走行では届かない）
         self._event_pub = self.create_publisher(String, "guide_event", 10)
         self._hold_pub = self.create_publisher(Bool, "hold", 10)
         self._speed_pub = self.create_publisher(Float32, "speed_scale", 10)
@@ -51,8 +52,10 @@ class ObstacleArbiter(Node):
         self._status_pub = self.create_publisher(String, "obstacle_guard", latched)
         for name in INPUTS:
             self.create_subscription(String, name, lambda m, name=name: self._receive(name, m), 10)
+        self.create_subscription(String, p("engine_topic", "/go2_nav/local_nav"), self._on_engine, 10)
         self.create_timer(1.0 / p("rate", 5.0), self._tick)
-        self.get_logger().info("人の前で停止・静的障害物の迂回案内を開始しました。")
+        self.get_logger().info("障害物の案内を開始しました（カメラで見つけた人の前での停止："
+                               + ("有効" if self._config.person_stop else "無効") + "）。")
 
     def _receive(self, name, message):
         try:
@@ -61,6 +64,12 @@ class ObstacleArbiter(Node):
             return
         if isinstance(data, dict):
             self._data[name], self._received[name] = data, monotonic()
+
+    def _on_engine(self, message):
+        try:
+            self._engine, self._engine_received = str(json.loads(message.data)["state"]), monotonic()
+        except (TypeError, ValueError, KeyError):
+            pass
 
     def _fresh(self, name, now, timeout):
         return self._data[name] if now - self._received[name] <= timeout else None
@@ -91,7 +100,13 @@ class ObstacleArbiter(Node):
         detour = None
         if isinstance(obstacle, dict) and obstacle.get("distance_m") is not None:
             detour = (obstacle["x"], obstacle["y"], obstacle["distance_m"])
-        for event in self._policy.update(now, executing, blocking, nearby, detour, front):
+        # 走行エンジンが動いていれば、停止・減速はエンジンに任せて案内だけを決める。
+        engine = self._engine if now - self._engine_received <= 2.0 else None
+        if engine is not None and not self._config.person_stop:
+            events = self._policy.update_engine(now, executing, engine, nearby, detour)
+        else:
+            events = self._policy.update(now, executing, blocking, nearby, detour, front)
+        for event in events:
             self._event_pub.publish(String(data=event))
             self.get_logger().info(f"案内イベント：{event}")
         # 検出が途切れた間は止まって待つ（走行の中止は、途切れが長く続いた場合だけ走行側が判断する）。
@@ -112,7 +127,8 @@ class ObstacleArbiter(Node):
                 f" | 人={meters(person_distance)} LiDAR正面={meters(front)}"
                 f" 迂回地点={meters(detour[2] if detour is not None else None)} カメラ={status}")
         self._status_pub.publish(String(data=json.dumps({
-            "status": status, "hold": hold, "person_hold": self._policy.blocked, "camera_hold": camera_hold,
+            "status": status, "hold": hold or self._policy.waiting, "camera_hold": camera_hold,
+            "person_hold": self._policy.blocked or self._policy.waiting, "engine": engine,
             "person_stop": self._config.person_stop, "slow": self._policy.slow,
             "speed_scale": self._policy.speed_scale, "person_blocking": blocking,
             "person_near": nearby, "person_distance_m": person_distance, "lidar_front_m": front, "navigation_executing": executing,

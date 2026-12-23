@@ -15,7 +15,7 @@ import uuid
 
 from go2_restamp import RESTAMPED_CLOUD, RESTAMPED_ODOM
 from map_model import DestinationRegistry, parse_request
-from navigation_config import import_editor_config
+from navigation_config import import_editor_config, nav_engine
 
 ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parents[3]
@@ -55,6 +55,24 @@ class ClockWatch:
                   '起動し直してください。', flush=True)
 
 
+class Spinner:
+    """指定した秒数だけ、届いているメッセージをまとめて処理する。
+
+    rclpy.spin_onceは1回に1件しか処理しない。TFは毎秒200件以上届くので、PCが忙しいときに
+    ほかの仕事と交互に1件ずつ処理すると受信が遅れ続け、現在位置が「古い」と判定されて走行が止まる。
+    """
+
+    def __init__(self, node):
+        from rclpy.executors import SingleThreadedExecutor
+        self.executor = SingleThreadedExecutor()
+        self.executor.add_node(node)
+
+    def __call__(self, seconds=.03):
+        until = time.monotonic() + seconds
+        while (left := until - time.monotonic()) > 0:
+            self.executor.spin_once(timeout_sec=left)
+
+
 class Children:
     def __init__(self, shutdown_timeout=5):
         self.items, self.logs = [], []
@@ -64,8 +82,8 @@ class Children:
         return self.start_command(name, [sys.executable, '-u', str(ROOT / name), *arguments])
 
     def start_command(self, name, command, cwd=ROOT):
-        folder = ROOT / 'logs'
-        folder.mkdir(exist_ok=True)
+        folder = Path(os.environ.get('GO2_NAV_LOG_DIR') or ROOT / 'logs')     # シミュレーションの記録は別の場所に置く
+        folder.mkdir(parents=True, exist_ok=True)
         log = (folder / (name + '_' + str(time.time_ns()) + '.log')).open('w', encoding='utf8')
         process = subprocess.Popen(command,
                                    cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
@@ -251,6 +269,7 @@ def run_ros(args, ros_args, registry, one_request):
     try:
         node = create_node_class()(registry, args.live,
                                    hold_topic=HOLD_TOPIC if args.with_perception else '')
+        spin = Spinner(node)
         voice = None
         if args.with_perception:
             from perception_monitor import PerceptionMonitor, VoiceMonitor
@@ -265,9 +284,7 @@ def run_ros(args, ros_args, registry, one_request):
             lifecycle = node.create_client(Trigger, '/lifecycle_manager_navigation/is_active')
             node.lifecycle_ready = False
         # Discover before choosing whether to start another navigation/command process.
-        until = time.monotonic() + 1
-        while time.monotonic() < until:
-            rclpy.spin_once(node, timeout_sec=.05)
+        spin(1.)
         if args.with_perception and any(node.count_publishers(topic) for topic in (
                 '/navigation/proximity', '/navigation/navigation_state', HOLD_TOPIC)):
             raise RuntimeError('障害物・方向通知が既に起動しています。重複起動せず既存の構成を確認してください')
@@ -294,7 +311,10 @@ def run_ros(args, ros_args, registry, one_request):
             if args.sport_lease:
                 bridge_args.append('--sport-lease')
             if args.with_perception:
-                bridge_args += ['--hold-topic', HOLD_TOPIC, '--speed-scale-topic', SPEED_SCALE_TOPIC]
+                bridge_args += ['--hold-topic', HOLD_TOPIC]
+                # 走行エンジンlocalは障害物までの空きに合わせて自分で減速する（前進だけ半分にすると曲がり方が狂う）。
+                if not (setup_mat and nav_engine() == 'local'):
+                    bridge_args += ['--speed-scale-topic', SPEED_SCALE_TOPIC]
             children.start('go2_velocity_bridge.py', bridge_args)
         if args.with_perception:
             children.start_command('perception', perception_command(args, setup_mat))
@@ -313,7 +333,7 @@ def run_ros(args, ros_args, registry, one_request):
         print('現在地・地図・経路計画機能の準備を確認しています。', flush=True)
         while rclpy.ok():
             children.check()
-            rclpy.spin_once(node, timeout_sec=.05)
+            spin()
             if lifecycle is not None and not node.lifecycle_ready:
                 if lifecycle_call is not None and lifecycle_call.done():
                     response = lifecycle_call.result()
@@ -333,8 +353,8 @@ def run_ros(args, ros_args, registry, one_request):
                     and time.monotonic() > deadline - args.ready_timeout + 20.):
                 # bt_navigator等の起動失敗ではlifecycle managerが起動を中止し、待っても有効にならない。
                 nav2_hint = True
-                print('注意: Nav2が20秒以上有効になりません。起動に失敗している可能性があります。'
-                      'logs/start_nav2.py_*.log の「Failed to bring up」「ERROR」を確認し、'
+                print('注意: 走行エンジンの準備が20秒以上終わりません。起動に失敗している可能性があります。'
+                      'logs/go2_local_nav.py_*.log（GO2_NAV_ENGINE=nav2ならlogs/start_nav2.py_*.log）の最後を確認し、'
                       'Ctrl+Cで止めて起動し直してください。', flush=True)
             if time.monotonic() >= deadline:
                 raise RuntimeError('準備が完了しませんでした: ' + reason)
@@ -373,7 +393,7 @@ def run_ros(args, ros_args, registry, one_request):
         while rclpy.ok():
             children.check()
             clock.check()
-            rclpy.spin_once(node, timeout_sec=.05)
+            spin()
             if stop.is_set():
                 stop.clear()
                 node.cancel('console_stop')
@@ -408,7 +428,7 @@ def run_ros(args, ros_args, registry, one_request):
             if one_request is not None and submitted and status['state'] in TERMINAL:
                 if voice is not None and args.live:
                     # 機体は既に停止済み（移動許可を取り消した後）。到着・中止の読み上げを終えてから終了する。
-                    wait_for_final_voice(node, children, voice)
+                    wait_for_final_voice(spin, children, voice)
                 return 0 if status['state'] in ('arrived', 'plan_complete') else 1
         return 1 if one_request is not None else 0
     except KeyboardInterrupt:
@@ -422,7 +442,7 @@ def run_ros(args, ros_args, registry, one_request):
             node.cancel('shutdown')
             until = time.monotonic() + 1.0
             while node.phase == 'canceling' and time.monotonic() < until and rclpy.ok():
-                rclpy.spin_once(node, timeout_sec=.02)
+                spin(.02)
         children.close()
         if node is not None:
             node.destroy_node()
@@ -454,13 +474,13 @@ def perception_command(args, setup_mat):
     return command
 
 
-def wait_for_final_voice(node, children, voice, timeout=20.):
+def wait_for_final_voice(spin, children, voice, timeout=20.):
     import rclpy
     baseline = voice.played_count()
     print('到着・中止の音声案内を再生しています。', flush=True)
     until = time.monotonic() + timeout
     while rclpy.ok() and time.monotonic() < until:
-        rclpy.spin_once(node, timeout_sec=.05)
+        spin()
         if voice.finished_after(baseline):
             return True
         try:

@@ -62,7 +62,7 @@ def configure(params, scan_topic, odom_topic, radius, resolution=.1, blank_map=F
                 raytrace_max_range=OBSTACLE_RANGE_M + 1.0,
                 obstacle_min_range=.1, raytrace_min_range=.1, inf_is_valid=True))
         # live_obstacles=False（GO2_NAV_LIVE_OBSTACLES=0）ではLiDARの障害物をcostmapに入れない。
-        # Nav2は地図どおりに進み、障害物は避けない（人の前で止まる動作は障害物担当が別に行う）。
+        # Nav2は地図どおりに進み、障害物は避けない（perception.yamlのperson_stopがtrueなら、人の前では止まる）。
         costmap['plugins'] = ((['static_layer'] if key == 'global_costmap' or blank_map else [])
                               + (['obstacle_layer'] if live_obstacles else []) + ['inflation_layer'])
         if blank_map:

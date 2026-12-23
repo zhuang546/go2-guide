@@ -109,7 +109,7 @@ def make_track():
     return PcmQueueTrack()
 
 
-CONNECT_ATTEMPTS = 3   # Go2のWebRTCは起動直後や前の接続の切断直後に一時的に断られることがある
+CONNECT_ATTEMPTS = 2   # Go2のWebRTCは起動直後や前の接続の切断直後に一時的に断られることがある
 CONNECT_RETRY_S = 3.0
 
 
